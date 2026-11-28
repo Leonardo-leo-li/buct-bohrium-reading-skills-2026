@@ -1,0 +1,78 @@
+{
+  "case_id": "fictional-coupons-demo",
+  "sources": [
+    {
+      "key": "demo",
+      "artifact": "fictional-coupons.txt",
+      "title": "Fictional teaching data: A/B flexural coupons",
+      "authors": ["Demo Materials Group"],
+      "year": 2026,
+      "version": "Revision 1",
+      "identifier": null,
+      "availability": "available",
+      "access_note": null
+    }
+  ],
+  "evidence": [
+    {
+      "key": "a7",
+      "source": "demo",
+      "locator": {"line": 3},
+      "snapshot": "fictional-coupons.txt",
+      "representation": "structured_text",
+      "quote": "At 7 days, coupon A reached a flexural strength of 12.0 MPa."
+    },
+    {
+      "key": "b7",
+      "source": "demo",
+      "locator": {"line": 4},
+      "snapshot": "fictional-coupons.txt",
+      "representation": "structured_text",
+      "quote": "At 7 days, coupon B reached a flexural strength of 10.0 MPa."
+    }
+  ],
+  "assertions": [
+    {
+      "key": "a-strength",
+      "statement": "Coupon A had a flexural strength of 12.0 MPa at 7 days.",
+      "subject": "Coupon A flexural strength",
+      "relation": "measured_as",
+      "object": {"kind": "quantity", "value": "12.0", "unit": "MPa"},
+      "qualifiers": {"age": "7 days"},
+      "evidence": [{"evidence": "a7", "role": "direct", "contribution": "Names the coupon, quantity and age."}],
+      "quantity_evidence": {"value": "a7", "unit": "a7"},
+      "status": "supported",
+      "assessment": "Line 3 reports the value directly for coupon A and the specified age.",
+      "confidence": {"level": "high", "basis": "All claim elements are explicit in the same source sentence."}
+    },
+    {
+      "key": "a-vs-b",
+      "statement": "The reported 7-day flexural strength of coupon A was greater than that of coupon B.",
+      "subject": "Coupon A reported flexural strength",
+      "relation": "greater_than",
+      "object": {"kind": "text", "value": "Coupon B reported flexural strength", "unit": null},
+      "qualifiers": {"age": "7 days", "comparison_scope": "two reported coupon measurements"},
+      "evidence": [
+        {"evidence": "a7", "role": "premise", "contribution": "Reported value for coupon A at 7 days."},
+        {"evidence": "b7", "role": "premise", "contribution": "Reported value for coupon B at 7 days."}
+      ],
+      "status": "inferred",
+      "assessment": "Both quantities share an age and unit. Compare 12.0 MPa with 10.0 MPa for these two coupons.",
+      "confidence": {"level": "moderate", "basis": "The numerical ordering is clear within the two reported measurements."}
+    },
+    {
+      "key": "a-long-term",
+      "statement": "The assessed material reports a 28-day flexural strength value for coupon A.",
+      "subject": "Coupon A flexural strength",
+      "relation": "measured_as",
+      "object": {"kind": "text", "value": "28-day value", "unit": null},
+      "qualifiers": {"age": "28 days"},
+      "evidence": [{"evidence": "a7", "role": "context", "contribution": "The sole coupon A value covers 7 days."}],
+      "status": "not_reported",
+      "examined": [{"source": "demo", "scope": "Lines 1–4, the complete source"}],
+      "assessment": "Reviewed all four lines of Revision 1. The only measurements are both at 7 days.",
+      "confidence": {"level": "not_assessable", "basis": "There is no 28-day result in the examined source."}
+    }
+  ],
+  "uncertainties": [{"scope": "28-day result", "reason": "Long-term measurements are absent from Revision 1."}]
+}

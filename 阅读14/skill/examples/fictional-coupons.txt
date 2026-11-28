@@ -1,0 +1,4 @@
+Fictional teaching data: A/B flexural coupons
+Demo Materials Group. 2026. Revision 1.
+At 7 days, coupon A reached a flexural strength of 12.0 MPa.
+At 7 days, coupon B reached a flexural strength of 10.0 MPa.
