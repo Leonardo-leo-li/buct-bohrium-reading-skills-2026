@@ -1,2 +1,21 @@
-# buct-bohrium-reading-skills-2026
-Five evidence-first literature skills for scientific reading, translation, structured notes, nanopublications, and knowledge graphs.
+# 北化—玻尔文献阅读 Skills
+
+本仓库收录五个可复用的文献处理 Skill：PDF 证据定位、科研文本翻译、结构化阅读笔记、Nanopublication 证据台账和跨篇知识图谱。它们面向可追溯、可核验的科研资料处理，不替代对原文和科学判断的人工复核。
+
+## 内容
+
+- **阅读01**：科研 PDF 阅读顺序与原文定位，保留物理页和证据锚点。
+- **阅读03**：逐段科研翻译，核对数字、单位、公式、表格和引文。
+- **阅读10**：按原章节组织结构化笔记，记录条件、引用和未决事项。
+- **阅读14**：将主张、精确引文、定位、证据角色和状态导出为 Nanopublication。
+- **阅读15**：构建带来源锚点的文献知识图谱，提供实体与关系查询。
+
+各目录附有 Skill、文本接口、合成示例或验证脚本。运行示例所需命令见各自 README 或 SKILL.md。样例为合成材料；不含比赛隐藏测试材料、个人论文、对话轨迹或访问凭据。
+
+## 使用边界
+
+工具可核验字面锚点、结构和部分数值，不自动证明引文在科学上足以支持主张。对图表、复杂公式、语义、研究条件和证据强弱仍需回到原文复核；无法确认的结果应保留为待核查或部分完成。
+
+本仓库对应的公开地址：<https://github.com/Leonardo-leo-li/buct-bohrium-reading-skills-2026>。分数与排名以 Playground 官方记录为准；本仓库不声称任何未核实成绩。
+
+当前未附开源许可证。公开可访问不等于授予再分发或改编许可。
