@@ -1,0 +1,24 @@
+{
+  "claims": [
+    {
+      "id": "board-A",
+      "category": "result",
+      "section_id": "S01:H0002",
+      "status": "supported",
+      "text": "Board A dissipated 5.0 W.",
+      "evidence": [{"anchor":"S01:T0001:B0004","quote":"board A dissipated 5.0 W"}],
+      "conditions": [
+        {"text":"20 °C chamber","evidence":[{"anchor":"S01:T0001:B0002","quote":"inside a 20 °C chamber"}]},
+        {"text":"0.50 A","evidence":[{"anchor":"S01:T0001:B0002","quote":"Each measurement used 0.50 A."}]}
+      ]
+    },
+    {
+      "id": "test-boundary",
+      "category": "limitation",
+      "section_id": "S01:H0003",
+      "status": "supported",
+      "text": "Measurements at other temperatures were not collected.",
+      "evidence": [{"anchor":"S01:T0001:B0006","quote":"Measurements at other temperatures were not collected."}]
+    }
+  ]
+}
