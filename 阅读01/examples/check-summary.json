@@ -1,0 +1,27 @@
+{
+  "checks": "PASS",
+  "backend": "pdfplumber",
+  "version": "0.11.9",
+  "source_type": "ReportLab synthetic, six layout-test pages and a separate Chinese page",
+  "line_conservation_all_pages": true,
+  "baseline": "same pdfplumber version, default extract_text",
+  "ordered_line_pairs_total": 325,
+  "baseline_inverted_line_pairs": 36,
+  "indexed_inverted_line_pairs": 0,
+  "cli_seconds_first_run": 0.453,
+  "checked": [
+    "mixed spans",
+    "single column",
+    "margins",
+    "table review",
+    "no text",
+    "additional columns",
+    "sparse text",
+    "Unicode",
+    "Chinese",
+    "page range",
+    "repeatability",
+    "encryption",
+    "Poppler bbox XML adapter (fixture, no local executable)"
+  ]
+}
