@@ -167,9 +167,18 @@ def page_blocks(page):
         yield False, folded(" ".join(lines))
 
 
-def make_index(paths, transcripts=None):
+def make_index(paths, transcripts=None, heading_map=None):
     transcripts = transcripts or {}
+    if heading_map is None:
+        heading_map = {}
+    if not isinstance(heading_map, dict) or any(
+        not isinstance(anchor, str) or not anchor.strip()
+        or not isinstance(title, str) or not title.strip()
+        for anchor, title in heading_map.items()
+    ):
+        raise ValueError("heading map must be a JSON object of non-empty anchor-to-title strings")
     sources, sections, blocks, warnings = [], [], [], []
+    used_heading_anchors = set()
     for number, input_path in enumerate(paths, 1):
         path = Path(input_path)
         source_id = f"S{number:02}"
@@ -197,15 +206,24 @@ def make_index(paths, transcripts=None):
             for block_number, (is_heading, value) in enumerate(page_blocks(page), 1):
                 coordinate = "P" if has_pages else "T"
                 anchor = f"{source_id}:{coordinate}{segment:04}:B{block_number:04}"
-                if section_id is None or is_heading:
+                mapped_title = heading_map.get(anchor)
+                if mapped_title is not None:
+                    used_heading_anchors.add(anchor)
+                starts_section = is_heading or mapped_title is not None
+                if section_id is None or starts_section:
                     section_number += 1
                     section_id = f"{source_id}:H{section_number:04}"
-                    label = value if is_heading else "Preamble before first recognised heading"
+                    if mapped_title is not None:
+                        label = mapped_title.strip()
+                    else:
+                        label = value if is_heading else "Preamble before first recognised heading"
                     sections.append({"section_id": section_id, "title": label, "heading_anchor": anchor,
                                      "source_id": source_id, "page": segment if has_pages else None})
                 blocks.append({"anchor": anchor, "source_id": source_id, "section_id": section_id,
                                "section": label, "page": segment if has_pages else None, "segment": segment,
-                               "heading": is_heading, "text": value})
+                               "heading": starts_section, "text": value})
+    for anchor in sorted(set(heading_map) - used_heading_anchors):
+        warnings.append({"anchor": anchor, "problem": "Heading map anchor was not found; mapping was not applied."})
     return {"schema": "evidence-index/1", "sources": sources, "sections": sections,
             "blocks": blocks, "warnings": warnings}
 
@@ -407,6 +425,7 @@ def main():
     build.add_argument("--input", action="append", required=True, help="repeat for each source")
     build.add_argument("--paged-transcript", action="append", nargs=2, metavar=("PDF", "TRANSCRIPT"), default=[],
                        help="use visual/OCR text split by form feed in physical page order; include PDF in --input")
+    build.add_argument("--heading-map", help="JSON object mapping verified source anchors to section titles")
     build.add_argument("--out", required=True)
     catalog = command.add_parser("catalog", help="show section anchors and extraction limits")
     catalog.add_argument("--index", required=True)
@@ -429,7 +448,8 @@ def main():
         input_paths = {Path(path).resolve() for path in args.input}
         if mappings.keys() - input_paths:
             parser.error("each --paged-transcript PDF must also be an --input")
-        result = make_index(args.input, mappings)
+        heading_map = load_json(args.heading_map) if args.heading_map else None
+        result = make_index(args.input, mappings, heading_map)
         write_json(args.out, result)
         print(json.dumps({"sources": len(result["sources"]), "blocks": len(result["blocks"]),
                           "warnings": result["warnings"]}, ensure_ascii=True))

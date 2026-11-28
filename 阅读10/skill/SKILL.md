@@ -24,6 +24,8 @@ description: 依据给定科研论文生成与原章节对齐的结构化阅读�
    python3 "$TOOL" catalog --index /app/work/evidence-index.json
    ```
 
+   查看目录和锚点后，如果原文中有脚本未识别的章节标题，先回到原文核实标题文字与对应锚点，再将确切的 `anchor: title` 写入 `/app/work/heading-map.json`，例如 `{"S01:P0002:B0007":"Study design"}`，并用 `index --heading-map /app/work/heading-map.json` 重新建索引。映射只在所指锚点开始新章节，保留该块全部原文；若锚点块同时含标题和正文，应继续核实其内容与后续边界。索引警告中如有未找到的映射锚点，先修正锚点，不得当作已生效。
+
 2. **按论文顺序查找证据。** 先看章节目录及相关原文片段，再按任务检索。实际章节名称优先，自动切分结果仅供导航。按六类向下补齐或标记缺口：研究问题、数据、方法、结果、结论、局限。将结果中的对照组、测量口径、分析集、条件、变化方向、数值、单位和不确定性放在对应条目内。图表需要核对标题及表头，保留真正支持该结论的行列或图面位置。发现图表位置与文字解释不一致时，查阅原图和说明。逐项检查需求覆盖，无需反复读取整篇论文。
 
    ```sh
@@ -55,4 +57,4 @@ description: 依据给定科研论文生成与原章节对齐的结构化阅读�
 `FORMAT.md` 提供字段和一个最小调用示例。示例只用于对齐格式，不能作为实际案例结果。
 ## Final case pass
 
-Reopen the original case contract and `/app/output/result.json`; verify the original `case_id`, required fields, and field types are preserved. Run the evidence audit on the completed notes, read the audit and Markdown export back, then check that every accepted fact has an exact source location and the correct section, unit, comparator, and condition. Keep unreported, uncertain, and conflicting items explicit. Confirm every referenced artifact exists under `/app/output`; report any unchecked portion as partial.
+Reopen the original case contract and `/app/output/result.json`; verify the original `case_id`, required fields, and field types are preserved. Run the evidence audit on the completed notes and read the audit and Markdown export back. For every supported claim, compare the original passage with the claim's subject/entity, predicate or relation, polarity, comparator and direction, values and units, conditions, scope, and qualifiers such as uncertainty or exceptions. The exact-quote and literal-value audit proves only that the cited text and checked values occur at the anchor; it does not prove that the evidence supports the claim's meaning. Resolve each mismatch against the original, or mark it for review as uncertain/partial; never silently accept an unresolved claim as supported. Confirm every referenced artifact exists under `/app/output`; report any unchecked portion as partial.
