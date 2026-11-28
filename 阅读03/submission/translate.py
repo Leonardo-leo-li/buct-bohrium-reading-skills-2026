@@ -20,6 +20,7 @@ KINDS = {
 SOURCE_STATES = {"ready", "unreadable", "missing", "not_reported", "conflicting"}
 MODES = {"translate", "preserve"}
 TABLE_KINDS = {"table_header", "table_row"}
+ANCHORED_TEXT_KINDS = KINDS - TABLE_KINDS - {"equation"}
 MARKER = re.compile(r"⟦B\d{4,}-[FT]\d{2,}⟧")
 MARKER_FRAGMENT = re.compile(r"⟦|⟧|(?<![A-Za-z0-9])B\d{4,}-[FT]\d{2,}(?![A-Za-z0-9])")
 
@@ -224,13 +225,24 @@ def prepare(data):
             cursor = position + len(quote)
             sentence_anchors.append({"id": f"{block_id}.S{number}", "source": quote,
                                      "start": position, "end": cursor})
+        anchor_coverage_complete = True
+        if state == "ready" and mode == "translate" and kind in ANCHORED_TEXT_KINDS:
+            anchor_coverage_complete = bool(sentence_anchors)
+            if sentence_anchors:
+                bounds = [(item["start"], item["end"]) for item in sentence_anchors]
+                gaps = [source[:bounds[0][0]]]
+                gaps.extend(source[left[1]:right[0]] for left, right in zip(bounds, bounds[1:]))
+                gaps.append(source[bounds[-1][1]:])
+                anchor_coverage_complete = all(not gap.strip() for gap in gaps)
         protected, spans, facts = protect(
             block_id, source, glossary if mode == "translate" else [], literals,
         )
         blocks.append({
             "id": block_id, "source_id": source_id, "locators": locators, "kind": kind,
             "state": state, "mode": mode, "source": source, "notes": notes,
-            "sentence_anchors": sentence_anchors, "protected_source": protected,
+            "sentence_anchors": sentence_anchors,
+            "anchor_coverage_complete": anchor_coverage_complete,
+            "protected_source": protected,
             "spans": spans, "facts": facts,
         })
     ledger = {
@@ -263,7 +275,7 @@ def batch(ledger, start, count):
         "blocks": [
             {key: block[key] for key in (
                 "id", "source_id", "locators", "kind", "mode", "state", "source",
-                "protected_source", "notes", "sentence_anchors",
+                "protected_source", "notes", "sentence_anchors", "anchor_coverage_complete",
             )} | {"markers": {span["token"]: span["replacement"] for span in block["spans"]}}
             for block in blocks
         ],
@@ -353,6 +365,10 @@ def audit_sentences(block, target, pairs):
         valid.append({"anchor_id": anchor_id, "target": quote, "start": position, "end": target_cursor})
         if fact_counts(extract_facts(anchor["source"])) != fact_counts(extract_facts(quote)):
             issues.append({"type": "sentence_literals", "text": anchor_id})
+    covered = {pair["anchor_id"] for pair in pairs if pair["anchor_id"] in anchors}
+    for anchor_id in anchors:
+        if anchor_id not in covered:
+            issues.append({"type": "sentence_pair_missing", "text": anchor_id})
     return valid, issues
 
 
@@ -395,6 +411,8 @@ def audit_block(block, draft):
                     issues.append({"type": "table_cell_literals", "column": index})
     pairs, sentence_issues = audit_sentences(block, target, draft.get("sentence_pairs", []))
     issues.extend(sentence_issues)
+    if not block.get("anchor_coverage_complete", True):
+        issues.append({"type": "sentence_anchor_coverage"})
     notes = draft["uncertainties"]
     if issues or notes or not draft["checked"]:
         if not draft["checked"]:
@@ -413,6 +431,7 @@ def audit(ledger, translations):
                 "id", "source_id", "locators", "kind", "source", "sentence_anchors",
             )
         }
+        entry["anchor_coverage_complete"] = block.get("anchor_coverage_complete", True)
         locked_terms = sorted({span["term_source"] for span in block["spans"] if span["kind"] == "term"})
         blocks.append({
             **entry, "status": state, "source_status": block["state"], "translation": target,
@@ -454,6 +473,8 @@ ISSUE_LABELS = {
     "table_cell_literals": "表格单元格的受保护项不一致",
     "sentence_alignment": "句子锚点或译文片段待核",
     "sentence_literals": "对照句内的受保护项不一致",
+    "sentence_pair_missing": "有原文句子未提供对应译文证据",
+    "sentence_anchor_coverage": "原文文本未被句子锚点完整覆盖",
     "meaning_not_reviewed": "语义关系尚未复核",
 }
 
