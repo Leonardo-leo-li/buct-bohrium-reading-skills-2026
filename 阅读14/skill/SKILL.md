@@ -49,3 +49,7 @@ The fictional example produces one supported claim, one inferred claim, and one 
 ## Final case pass
 
 Reopen `/app/output/result.json` and verify the original `case_id` and all `output_contract` fields. Run the ledger validator and inspect its JSON and TriG outputs; confirm each exported assertion has the required source, exact quote, locator, evidence role, and status, and that unresolved claims remain visible in the ledger. Check every referenced file exists under `/app/output`. If validation fails, retain the diagnostic and partial result; do not describe an unexported claim as a publication.
+
+## Reusable fictional review set
+
+The optional review set in examples/README.md demonstrates the ledger on invented excerpts, including conflicts and unresolved evidence. Use it only to learn the format and validate the exporter; never copy its propositions or outcomes into a live case.
