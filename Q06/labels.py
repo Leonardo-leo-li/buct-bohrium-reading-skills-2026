@@ -1,0 +1,206 @@
+from pathlib import Path
+from xml.etree import ElementTree as ET
+import argparse, json, hashlib, re, sys, copy
+
+NS = "http://www.w3.org/2000/svg"
+ET.register_namespace("", NS)
+
+def require(v, note):
+    if not v:
+        raise ValueError(note)
+
+def unique(pairs):
+    d = {}
+    for k, v in pairs:
+        require(k not in d, "Duplicate JSON key: " + k)
+        d[k] = v
+    return d
+
+def read_plan(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
+
+def svg(raw):
+    require(len(raw) <= 8_000_000, "Inspect large artwork separately")
+    s = raw.decode("utf-8-sig")
+    require(not re.search(r"<!DOCTYPE|<!ENTITY|<\?xml-stylesheet", s, re.I), "DTD or CSS")
+    root = ET.fromstring(s)
+    require(root.tag == "{%s}svg" % NS, "SVG namespace")
+    byid = {}
+    for e in root.iter():
+        require(e.tag.startswith("{%s}" % NS), "Unsupported namespace")
+        kind = e.tag.split("}")[-1]
+        require(kind in "svg g rect circle ellipse polygon polyline line path text tspan defs marker title desc linearGradient radialGradient stop clipPath".split(), "Inspect unsupported element: " + kind)
+        for k, v in e.attrib.items():
+            a = k.split("}")[-1].lower()
+            require(a not in ("style", "href", "src", "base") and not a.startswith("on"), "Indirect attribute " + a)
+            if re.search(r"url\s*\(", v, re.I):
+                require(re.fullmatch(r"url\(#[\w:.-]+\)", v), "External reference")
+        if "id" in e.attrib:
+            key = e.get("id")
+            require(key and key not in byid, "Duplicate or empty id")
+            byid[key] = e
+    for e in root.iter():
+        for v in e.attrib.values():
+            m = re.fullmatch(r"url\(#([\w:.-]+)\)", v)
+            if m:
+                require(m[1] in byid, "Unresolved reference")
+    return root, byid
+
+def fingerprint(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+def same(a, b):
+    return (a.tag == b.tag and a.attrib == b.attrib and a.text == b.text and
+            a.tail == b.tail and len(a) == len(b) and all(same(x,y) for x,y in zip(a,b)))
+
+def dump(root):
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+def js(value):
+    return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode()
+
+
+import math, unicodedata
+
+def num(v):
+    val = float(v)
+    require(math.isfinite(val), "Nonfinite coordinate")
+    return val
+
+def color_hex(paint):
+    v=(paint or "black").strip().lower()
+    named={"white":"ffffff","black":"000000","red":"ff0000","green":"008000","blue":"0000ff","gray":"808080","grey":"808080","navy":"000080","maroon":"800000","olive":"808000","purple":"800080","teal":"008080","yellow":"ffff00","silver":"c0c0c0","orange":"ffa500"}
+    if v in named:return named[v]
+    if re.fullmatch(r"#[0-9a-f]{3}",v):return "".join(c+c for c in v[1:])
+    return v[1:] if re.fullmatch(r"#[0-9a-f]{6}",v) else None
+
+
+def flat_background(root,vx,vy,vw,vh):
+    ignore={"{%s}%s"%(NS,t) for t in ("title","desc","defs")}
+    children=[e for e in root if e.tag not in ignore]
+    if not children or children[0].tag != "{%s}rect"%NS:return None
+    bg=children[0]
+    if any(k in bg.attrib for k in ("transform","display","visibility","mask","clip-path","filter","rx","ry","stroke")):return None
+    if not all(re.fullmatch(r"1(?:[.]0+)?|100(?:[.]0+)?%",bg.get(a,"1").strip()) for a in ("opacity","fill-opacity")):return None
+    if "fill" not in bg.attrib:return None
+    # Restrict inference to a rectangular plate followed by plain text/grouping only.
+    if any(e.tag.split("}")[-1] not in {"g","text","tspan","title","desc"} for p in children[1:] for e in p.iter()):return None
+    try:
+        x,y,w,h=map(num,(bg.get("x","0"),bg.get("y","0"),bg.get("width"),bg.get("height")))
+    except (ValueError,TypeError):return None
+    if x<=vx and y<=vy and w>0 and h>0 and x+w>=vx+vw and y+h>=vy+vh:
+        return color_hex(bg.get("fill"))
+    return None
+
+
+def build(path):
+    cfg = read_plan(path)
+    src = (path.parent/cfg["file"]).resolve()
+    require(src.suffix.lower() == ".svg" and path.parent.resolve() in src.parents, "Keep SVG below plan")
+    raw = src.read_bytes()
+    root, ids = svg(raw)
+    original = copy.deepcopy(root)
+    version = cfg["version"]
+    require(isinstance(version, str) and version.strip() and cfg["targets"], "No confirmed version or targets")
+    vx, vy, vw, vh = [num(s) for s in re.split(r"[,\s]+",root.get("viewBox","").strip())]
+    require(vw > 0 and vh > 0, "viewBox")
+    flat=flat_background(root,vx,vy,vw,vh)
+    parents = {child:e for e in root.iter() for child in e}
+    protected = set(cfg.get("protected_ids", []))
+    require(protected.issubset(ids), "Missing protected object")
+    log, seen, boxes, centers = [], set(), [], {}
+    for item in cfg["targets"]:
+        key = item["id"]
+        require(key not in seen, "Repeated id")
+        seen.add(key)
+        el = ids[key]
+        require(el.tag == "{%s}text"%NS and not len(el) and el.text == item["was"], "Wrong source label: "+key)
+        e = el
+        effective_fill = None
+        while True:
+            require(e.get("id") not in protected, "Protected object: " + key)
+            if "fill" in e.attrib and effective_fill is None:
+                effective_fill=e.get("fill").strip().lower()
+            require(re.fullmatch(r"1(?:[.]0+)?|100(?:[.]0+)?%", e.get("fill-opacity","1").strip()),
+                    "Cannot prove visible label: non-opaque fill")
+            require(not any(k in e.attrib for k in ("transform","rotate","dx","dy","textLength","clip-path","writing-mode","dominant-baseline","visibility","display","opacity","letter-spacing","word-spacing","direction")), "Inspect transformed or special layout separately")
+            require(not any(a in e.attrib for a in ("baseline-shift","alignment-baseline","font-stretch","font-size-adjust","mask","filter","vector-effect","font-variant","font-weight","font-style","stroke-width")) and e.get("stroke","none").strip().lower()=="none","Inspect baseline, glyph effects or stroke separately")
+            if e is root:
+                break
+            e = parents[e]
+            require(e is root or e.tag == "{%s}g"%NS, "Nonvisible or nested container")
+        # Deliberately reject unverified paint, e.g. transparent/currentColor/alpha colors.
+        require(effective_fill is None or re.fullmatch(
+            r"#[0-9a-f]{3}(?:[0-9a-f]{3})?|black|white|red|green|blue|gray|grey|navy|maroon|olive|purple|teal|yellow|silver|orange",
+            effective_fill), "Cannot prove visible label: unsupported or absent fill")
+        require(flat is None or color_hex(effective_fill)!=flat,
+                "Label fill equals a known opaque flat background: "+key)
+        final = item["approved"][version]
+        value, family = final["text"], final["font"]
+        require(final["source"].strip() and value.strip() and family.strip() and not any(ord(c)<32 for c in value+family), "Unapproved label or font")
+        require(value.strip()==value and "  " not in value, "Whitespace would collapse")
+        x,y,size = map(num,[el.get("x"),el.get("y"),el.get("font-size")])
+        left, top, right, bottom = map(num,item["safe_box"])
+        require(size>0 and vx <= left < right <= vx+vw and vy <= top < bottom <= vy+vh, "Bad safe box")
+        for a,b,c,d in boxes:
+            require(right<=a or bottom<=b or left>=c or top>=d, "Overlapping reserved boxes")
+        boxes.append((left,top,right,bottom))
+        anchor = el.get("text-anchor")
+        require(anchor in ("middle","start","end"), "Explicit anchor needed")
+        # Upper screening estimate, not a glyph or clipping guarantee.
+        width = sum(0 if unicodedata.combining(c) else (1.05 if unicodedata.east_asian_width(c) in "WFA" or c in "WMwm@" else .8) for c in value) * size
+        start = x - width * {"start":0,"middle":.5,"end":1}[anchor]
+        require(start>=left and start+width<=right and y-size>=top and y+size*.33<=bottom, "Estimated label overflow: "+key)
+        centers[key]=(start+width/2,y-.33*size,size,start,y-size,start+width,y+size*.33)
+        prior = el.get("font-family")
+        el.text = value
+        el.set("font-family",family)
+        log.append(dict(id=key,before=item["was"],after=value,prior_font=prior,font=family,source=final["source"],width_estimate=round(width,2),safe_box=item["safe_box"]))
+    pairs=[]
+    for pair in cfg.get("pairs",[]):
+        # User-specified common panel and distance, in SVG viewBox units.
+        p,q=pair["ids"]
+        require(p!=q and p in centers and q in centers,"Missing bilingual counterpart")
+        l,t,r,b=map(num,pair["panel"])
+        require(vx<=l<r<=vx+vw and vy<=t<b<=vy+vh,"Invalid panel")
+        for key in (p,q):
+            x,y,_,x0,y0,x1,y1=centers[key]
+            pad=num(pair.get("inset",0))
+            require(pad>=0,"Invalid panel inset")
+            require(l+pad<=x0<=x1<=r-pad and t+pad<=y0<=y1<=b-pad,
+                    "Bilingual pair crosses panel")
+        distance=math.dist(centers[p][:2],centers[q][:2])
+        require(distance<=num(pair["max_distance"]),"Bilingual pair too far apart")
+        pairs.append(dict(ids=[p,q],distance=distance,panel=[l,t,r,b],inset=pad,estimated_bounds={i:list(centers[i][3:]) for i in (p,q)}))
+    raw_out = dump(root)
+    checked, index = svg(raw_out)
+    for entry in log:
+        el = index[entry["id"]]
+        require(el.text==entry["after"] and el.get("font-family")==entry["font"], "Readback")
+        el.text = entry["before"]
+        if entry["prior_font"] is None:
+            del el.attrib["font-family"]
+        else:
+            el.set("font-family",entry["prior_font"])
+    require(same(original,checked), "Non-target content changed")
+    return {"corrected.svg":raw_out, "audit.json":js(dict(version=version, labels=log, pairs=pairs, protected_ids=sorted(protected),
+            source_sha256=fingerprint(raw), svg_sha256=fingerprint(raw_out),
+            scope="exact XML text and attributes; estimates only. Verify glyphs, masks and model use separately."))}
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("plan", type=Path)
+    p.add_argument("out", type=Path)
+    a = p.parse_args()
+    outputs = build(a.plan)
+    a.out.mkdir(parents=True, exist_ok=False)
+    for name, raw in outputs.items():
+        with (a.out / name).open("xb") as f:
+            f.write(raw)
+    print("Wrote", len(outputs), "files. Review rendering and model evidence separately.")
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, TypeError, ET.ParseError) as exc:
+        sys.exit("STOP: " + str(exc))
