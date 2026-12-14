@@ -1,0 +1,206 @@
+"""Map plain source placeholders into an actual target layout and check inheritance."""
+from deck import Deck,need,load,run,lines,P,A,R,clean,output_file
+import re
+
+def available(d):
+    for m in d.main.find(P+"sldMasterIdLst"):
+        master=d.rels("ppt/presentation.xml")[m.get(R+"id")][1]
+        for n in d.xml(master).find(P+"sldLayoutIdLst"):
+            yield d.rels(master)[n.get(R+"id")][1]
+
+def exact_plain_lines(sp):
+    # A normalized string comparison cannot verify a nested list or significant spaces.
+    paras=[]
+    for p in sp.iter(A+"p"):
+        for props in (p.find(A+"pPr"),):
+            if props is None:continue
+            need(int(props.get("lvl","0"))==0,"nested paragraph needs formatting-preserving migration")
+            need(not any(props.find(A+name) is not None for name in ("buChar","buAutoNum","buBlip","buNone")),
+                 "explicit bullet style needs formatting-preserving migration")
+        safe_run_metadata={"lang","altLang","dirty","smtClean","err","noProof"}
+        for name in ("rPr","defRPr"):
+            for style in p.iter(A+name):
+                need(not (set(style.attrib)-safe_run_metadata) and not len(style),
+                     "explicit text styling needs style-preserving migration")
+        raw="".join(t.text or "" for t in p.iter(A+"t"))
+        need(raw==clean(raw),"significant spaces or Unicode normalization need exact-text migration")
+        paras.append(raw)
+    need(not any(paras) or all(paras),"intentional blank paragraphs need preservation")
+    return [t for t in paras if t]
+
+def check_plain_notes(deck,page):
+    part=deck.target(page,"notesSlide",True)
+    if not part:return
+    bodies=[shape for shape in deck.xml(part).iter(P+"sp") if shape.find(".//"+P+"ph[@type='body']") is not None]
+    need(len(bodies)<=1,"ambiguous speaker note placeholders")
+    if bodies:
+        need(bodies[0].find(".//"+A+"fld") is None and bodies[0].find(".//"+A+"br") is None,
+             "special speaker note fields or manual breaks")
+        exact_plain_lines(bodies[0])
+
+def slots(node):
+    result={}
+    automatic=[]
+    for sp in node.find("./"+P+"cSld/"+P+"spTree"):
+        if sp.tag in (P+"nvGrpSpPr",P+"grpSpPr"):continue
+        need(sp.tag==P+"sp","graphic/group not handled by the text adapter")
+        ph=sp.find("./"+P+"nvSpPr/"+P+"nvPr/"+P+"ph")
+        need(ph is not None,"non-placeholder content requires explicit handling")
+        idx=str(int(ph.get("idx","0")))
+        kind=ph.get("type")
+        if kind in {"dt","sldNum"}:
+            fields=list(sp.iter(A+"fld"))
+            value=[t for t in lines(sp) if t]
+            field_only=bool(fields) and not any((r.text or "").strip()
+                for run in sp.iter(A+"r") for r in run.iter(A+"t"))
+            typed=field_only and all((f.get("type","")=="slidenum" if kind=="sldNum" else
+                                       f.get("type","").startswith("datetime")) for f in fields)
+            need(typed or not value and not fields,"review non-automatic date or slide number manually")
+            automatic.append(dict(idx=idx,role=kind,render_checked=False))
+            continue
+        if kind=="ftr":
+            need(not any(lines(sp)) and sp.find(".//"+A+"fld") is None,
+                 "review nonempty business footer manually; do not discard")
+            automatic.append(dict(idx=idx,role=kind,render_checked=False))
+            continue
+        need(idx not in result,"duplicate placeholder")
+        need(sp.find(".//"+A+"fld") is None and sp.find(".//"+A+"br") is None,"special field or manual break")
+        need(not any(k.startswith(R) for n in sp.iter() for k in n.attrib),"link or media present")
+        result[idx]=exact_plain_lines(sp)
+    return result,automatic
+
+def slot_index(ph):
+    value=int(ph.get("idx","0"))
+    need(0<=value<0xffffffff,"invalid placeholder index")
+    return str(value)
+
+def effective_kind(raw,idx):
+    if raw is not None:return raw
+    # CT_Placeholder's type default is obj. The adapter only relies on it
+    # for a proven unique, non-title slot. It never guesses title/subtitle.
+    return "obj" if int(idx)>0 else None
+
+def verify_target_geometry(shape,size,idx,kind,master):
+    xfrm=shape.find("./"+P+"spPr/"+A+"xfrm")
+    scope="layout"
+    if xfrm is None:
+        # Plain text placeholders inherit this effective geometry by type;
+        # do not assume the layout and master use the same idx.
+        base_kind={"title":"title","ctrTitle":"title","body":"body","obj":"body","subTitle":"body"}.get(kind)
+        candidates=[sp for sp in master.findall("./"+P+"cSld/"+P+"spTree/"+P+"sp")
+            if any(ph.get("type")==base_kind for ph in sp.findall("./"+P+"nvSpPr/"+P+"nvPr/"+P+"ph"))] if base_kind else []
+        need(len(candidates)==1,f"unresolved or ambiguous master geometry at idx {idx}; verify with the renderer")
+        xfrm=candidates[0].find("./"+P+"spPr/"+A+"xfrm")
+        need(xfrm is not None,f"missing inherited master transform at idx {idx}; verify with the renderer")
+        scope="master-inherited"
+    off=xfrm.find(A+"off")
+    ext=xfrm.find(A+"ext")
+    need(off is not None and ext is not None and all(k in off.attrib for k in ("x","y"))
+         and all(k in ext.attrib for k in ("cx","cy")),f"partial {scope} target geometry at idx {idx}")
+    x,y=(int(off.get(k)) for k in ("x","y"))
+    w,h=(int(ext.get(k)) for k in ("cx","cy"))
+    need(0<=x and 0<=y and w>0 and h>0 and x+w<=size[0] and y+h<=size[1],
+         f"zero-size or out-of-canvas {scope} text box at idx {idx}; repair template copy or choose an appropriate layout")
+    need(int(xfrm.get("rot","0"))==0 and all(xfrm.get(k,"0") in ("0","false") for k in ("flipH","flipV")),
+         f"rotated or flipped target text at idx {idx} needs manual visual review")
+
+def mapping(src,template,rows):
+    layouts=list(available(template))
+    need(len(src.pages)==len(rows)>0,"one mapping per original page")
+    data=[]
+    for page,row in zip(src.pages,rows):
+        node=src.xml(page)
+        check_plain_notes(src,page)
+        need(not re.search(r"左上|左下|右上|右下|左图|右图|上图|下图|(?:top|bottom|upper|lower)[ -](?:left|right)",src.notes(page),re.I),"directional notes need visual review")
+        need(not any(any(int(v)!=0 for v in box.attrib.values()) for box in node.iter(A+"srcRect")),"cropped image requires manual review")
+        need(node.get("show","1") not in ("0","false"),"hidden slide")
+        need(node.find(P+"timing") is None and node.find(P+"transition") is None,"animated slide")
+        need(all(t in {"notesSlide","slideLayout"} for t,_,_ in src.rels(page).values()),"special page relationship")
+        old={k:v for k,v in slots(node)[0].items() if v}
+        need(old and set(old)==set(row["map"]),"unmapped or absent source text")
+        i=row["layout"]
+        need(type(i) is int and 0<=i<len(layouts),"layout index")
+        layout=layouts[i]
+        target_by_idx={}
+        layout_xml=template.xml(layout)
+        master_xml=template.xml(template.target(layout,"slideMaster"))
+        layout_text={slot_index(ph):sp for sp in layout_xml.findall("./"+P+"cSld/"+P+"spTree/"+P+"sp")
+            for ph in sp.findall("./"+P+"nvSpPr/"+P+"nvPr/"+P+"ph")}
+        for ph in layout_xml.iter(P+"ph"):
+            idx=slot_index(ph)
+            need(idx not in target_by_idx,"duplicate target index")
+            target_by_idx[idx]=ph.get("type")
+        sources={}
+        for ph in node.iter(P+"ph"):
+            idx=slot_index(ph)
+            need(idx not in sources,"duplicate source placeholder index")
+            sources[idx]=ph.get("type")
+        seen={slot_index(v) for v in node.iter(P+"ph")}
+        need(set(old)<=seen,"source slot missing declaration")
+        expected={}
+        for key,val in row["map"].items():
+            need(type(val) is int and 0<=val<0xffffffff,"target slot must be a nonnegative integer")
+            skey=str(val)
+            need(skey not in expected and skey in target_by_idx and skey in layout_text,"target text slot conflict, missing or unsupported")
+            expected[skey]=old[key]
+        roles={"title":"title","ctrTitle":"title","subTitle":"subtitle","body":"body","obj":"body"}
+        src_layouts=[v for t,v,_ in src.rels(page).values() if t=="slideLayout"]
+        need(len(src_layouts)==1,"ambiguous source layout")
+        src_layout={}
+        for ph in src.xml(src_layouts[0]).iter(P+"ph"):
+            idx=slot_index(ph)
+            need(idx not in src_layout,"duplicate source layout index")
+            src_layout[idx]=ph.get("type")
+        for key,val in row["map"].items():
+            j=str(val)
+            incoming=sources.get(key)
+            need(key in src_layout,f"source has no corresponding layout placeholder at idx {key}")
+            inherited=effective_kind(src_layout[key],key)
+            outgoing=effective_kind(target_by_idx[j],j)
+            need(inherited is not None,f"source idx {key} has no verified title role")
+            need(outgoing is not None,f"target idx {j} has no verified title role")
+            # Placeholder on a slide inherits the layout's same idx. A
+            # conflicting explicit role cannot silently override that role.
+            role=roles.get(incoming if incoming is not None else inherited)
+            need(role and role==roles.get(inherited),f"source and its layout disagree at idx {key}")
+            need(role==roles.get(outgoing),"semantic placeholder mismatch")
+            verify_target_geometry(layout_text[j],template.size,j,outgoing,master_xml)
+        data.append((i,layout,expected,src.notes(page)))
+    return data
+
+def build(template,data,out):
+    from pptx import Presentation
+    p=Presentation(template)
+    need(len(p.slides)==0,"prepare a zero-slide target retaining all masters")
+    layouts=[lay for m in p.slide_masters for lay in m.slide_layouts]
+    for i,_,expected,notes in data:
+        page=p.slides.add_slide(layouts[i])
+        for idx,paras in expected.items():
+            page.placeholders[int(idx)].text="\n".join(paras)
+        if notes:page.notes_slide.notes_text_frame.text=notes
+    with output_file(out) as fh:p.save(fh)
+
+def main(mode,template,pptx=None,map_path=None,out=None):
+    with Deck(template) as t:
+        if mode=="list":
+            return [{"layout":i,"part":part,"slots":[(slot_index(n),n.get("type"),effective_kind(n.get("type"),slot_index(n))) for n in t.xml(part).iter(P+"ph")]} for i,part in enumerate(available(t))]
+        need(mode in ("build","audit"),"list target.pptx | build|audit target.pptx input.pptx mapping.json output.pptx")
+        with Deck(pptx) as src:data=mapping(src,t,load(map_path))
+        if mode=="build":build(template,data,out)
+        with Deck(out) as d:
+            need(d.size==t.size and len(d.pages)==len(data),"size or page count")
+            report=[]
+            for i,(part,(_,layout,expected,notes)) in enumerate(zip(d.pages,data),1):
+                master=t.target(layout,"slideMaster")
+                needed=[t.fingerprint(n) for n in (layout,master,t.target(master,"theme"))]
+                need(d.chain(part)==needed,f"page {i} layout/master/theme drift")
+                tree=d.xml(part)
+                body,automatic=slots(tree)
+                check_plain_notes(d,part)
+                current={k:v for k,v in body.items() if v}
+                need(current==expected and d.notes(part)==notes,f"page {i} content loss")
+                for sp in tree.iter(P+"sp"):
+                    need(sp.find("./"+P+"spPr/"+A+"xfrm") is None,"local geometry override")
+                report.append({"slide":i,"layout":layout,"occupied":list(current),"automatic_placeholders":automatic})
+            return report
+if __name__=="__main__":run(main)
