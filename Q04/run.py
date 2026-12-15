@@ -1,9 +1,9 @@
 from figure import chart
-from source import main,dump,sha,exact_unit,finite_display
+from source import main,dump,sha,exact_unit,finite_display,read_json,read_plan
 from fractions import Fraction
 from collections import defaultdict
 from pathlib import Path
-import sys, sqlite3, math, json, re
+import sys, sqlite3, math, re
 from contextlib import closing
 
 # Fixed contract of this helper's working directory, not the case-specific final output.
@@ -69,18 +69,6 @@ def solve(out,p,meta,units):
     dump(out/'stages.json',log)
 
 
-def unique_pairs(pairs):
-    result={}
-    for k,v in pairs:
-        if k in result: raise ValueError("duplicate JSON key: "+k)
-        result[k]=v
-    return result
-
-
-def read_unique(path):
-    return json.loads(path.read_text(encoding='utf8'),object_pairs_hook=unique_pairs)
-
-
 def verify(out):
     if out.is_symlink() or not out.is_dir(): raise ValueError("invalid working directory")
     paths=list(out.iterdir())
@@ -90,7 +78,8 @@ def verify(out):
     if any(p.is_symlink() or not p.is_file() or p.stat().st_size==0 for p in paths):
         raise ValueError("workflow outputs must be regular nonempty files")
 
-    m=read_unique(out/'manifest.json')
+    read_plan(out/'plan.json')
+    m=read_json(out/'manifest.json',encoding='utf8')
     if not isinstance(m,dict) or set(m)!={"files","code"}:
         raise ValueError("invalid manifest fields")
     for kind,required,base in (
@@ -106,7 +95,7 @@ def verify(out):
             if path.is_symlink() or not path.is_file() or path.stat().st_size==0 or sha(path)!=recorded:
                 raise ValueError("stale or edited artifact: "+name)
 
-    stages=read_unique(out/'stages.json')
+    stages=read_json(out/'stages.json',encoding='utf8')
     if not isinstance(stages,list) or len(stages)!=len(WORKFLOW):
         raise ValueError("required stage count mismatch")
     prev=None
