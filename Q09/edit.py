@@ -19,7 +19,7 @@ def checked(sp,expect):
 
 def _screen_cells(text):
     # Conservative preflight for ordinary Latin/CJK strings; not rendered width.
-    need(not any(unicodedata.category(c)[0] in {"C","M"} for c in text),
+    need(not any(unicodedata.category(c)[0] in {"C","M"} or unicodedata.category(c) in {"Zl","Zp"} for c in text),
          "complex text requires renderer-assisted editing")
     return sum(2 if unicodedata.east_asian_width(c) in {"F","W","A"} else 1 for c in text)
 
