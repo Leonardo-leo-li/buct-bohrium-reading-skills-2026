@@ -1,6 +1,6 @@
 from pathlib import Path
 from xml.etree import ElementTree as ET
-import argparse, json, hashlib, re, sys, copy
+import argparse, json, hashlib, re, sys, copy, math
 
 NS = "http://www.w3.org/2000/svg"
 ET.register_namespace("", NS)
@@ -60,6 +60,53 @@ def js(value):
     return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode()
 
 
+def check_stroke_width(el, parents):
+    # A missing width uses the default. CSS "initial" varies between renderers.
+    while el is not None:
+        width = el.get("stroke-width", "inherit").strip().lower()
+        require(width != "initial","Ambiguous initial stroke width: render and inspect separately")
+        if width not in {"inherit", "unset"}:
+            m = re.fullmatch(r"(\+?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[+-]?[0-9]+)?)(?:%|px|pt|pc|mm|cm|in|q|em|ex|rem)?", width)
+            require(m and math.isfinite(float(m[1])) and float(m[1]) > 0,
+                    "Inspect invisible or unresolved stroke width separately")
+            return
+        el = parents.get(el)
+
+def check_transform(el):
+    raw=el.get("transform","none").strip()
+    if raw=="none":return
+    message="Collapsed or unsupported transform: render and inspect separately"
+    allowed={"translate":(1,2),"scale":(1,2),"rotate":(1,3),"matrix":(6,)}
+    pattern=r"(translate|scale|rotate|matrix)\s*\(([^()]*)\)"
+    require(re.fullmatch(pattern+r"(?:(?:\s*,\s*|\s+)"+pattern+r")*",raw),message)
+    for kind,values in re.findall(pattern,raw):
+        args=re.split(r"\s*,\s*|\s+",values.strip())
+        require(len(args) in allowed[kind] and all(re.fullmatch(
+            r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?",x) for x in args),message)
+        a=list(map(float,args))
+        require(all(map(math.isfinite,a)),message)
+        if kind=="scale":require(all(a),message)
+        if kind=="matrix":
+            determinant=a[0]*a[3]-a[1]*a[2]
+            require(math.isfinite(determinant) and determinant!=0,message)
+
+def check_dashes(el,parents):
+    while el is not None:
+        dash=el.get("stroke-dasharray","inherit").strip().lower()
+        if dash=="none":return
+        if dash not in {"inherit","unset"}:
+            lengths=[]
+            message="Invisible or unresolved stroke dash pattern: render and inspect separately"
+            for value in re.split(r"\s*,\s*|\s+",dash):
+                m=re.fullmatch(r"(\+?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[+-]?[0-9]+)?)(?:%|px|pt|pc|mm|cm|in|q|em|ex|rem)?",value)
+                require(m and math.isfinite(float(m[1])),message)
+                lengths.append(float(m[1]))
+            # Odd lists repeat twice before on/off slots are assigned.
+            if len(lengths)%2:lengths*=2
+            require(any(lengths[::2]),message)
+            return
+        el=parents.get(el)
+
 def build(path):
     cfg = read_plan(path)
     roles, panels = cfg["roles"], cfg["panels"]
@@ -109,11 +156,15 @@ def build(path):
                         "Hidden target or ancestor: "+tag)
                 require(all(ancestor.get(k,"none").strip().lower()=="none" for k in ("clip-path","mask","filter")),
                         "Inspect clipped, masked or filtered target separately: "+tag)
+                check_transform(ancestor)
                 if ancestor is root:
                     break
                 ancestor = parents[ancestor]
                 require(ancestor is root or ancestor.tag == "{%s}g"%NS, "Do not recolor definitions or nested SVGs")
             require(not (attr=="fill" and el.tag == "{%s}line"%NS), "Line requires stroke")
+            if attr == "stroke":
+                check_stroke_width(el, parents)
+                check_dashes(el, parents)
             prev = el.get(attr)
             require(prev and re.fullmatch(r"#[A-Fa-f0-9]{6}",prev) and prev.lower() == item["was"].lower(), "Color mismatch or protected scale")
             new = roles[role]["color"]
@@ -128,7 +179,8 @@ def build(path):
         require(same(original, test), "Other drawing content changed")
         output[name + ".svg"] = result
         log.append(dict(panel=name, source_sha256=fingerprint(raw), svg_sha256=fingerprint(result), protected_ids=sorted(protected), changes=trail))
-    output["audit.json"] = js({"panels":log, "scope":"mapped SVG leaves only; rendering, role truth and model use not checked"})
+    output["audit.json"] = js({"panels":log, "render_required":True,
+            "scope":"Structural draft only. Render each target and legend at output size; check visible changes, occlusion, role truth and model use before delivery."})
     return output
 
 def main():
@@ -141,7 +193,7 @@ def main():
     for name, raw in outputs.items():
         with (a.out / name).open("xb") as f:
             f.write(raw)
-    print("Wrote", len(outputs), "files. Review rendering and model evidence separately.")
+    print("Wrote", len(outputs), "draft files. Rendering and model evidence required before delivery.")
 
 if __name__ == "__main__":
     try:
