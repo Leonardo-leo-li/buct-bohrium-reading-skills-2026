@@ -1,12 +1,19 @@
 """Horizontal dot plot with collision lanes, direct labels and back-references."""
 import math, statistics as st
 from xml.etree import ElementTree as ET
-from source import dump
+from source import dump, sample_sd
+from inverse_audit import text_span
 from unicodedata import east_asian_width
 
 
 def width(s):
     return sum(1 if east_asian_width(c) in ('Na','H','N') else 2 for c in s)
+
+
+def fit(text,available,preferred,minimum=15):
+    for size in range(preferred,minimum-1,-1):
+        if text_span(text,size)<=available: return size
+    raise ValueError('use a concise verified label, unit or wider layout; never clip')
 
 
 def compact_ticks(lo,hi,left,right,transform,xpos,allow_offset):
@@ -62,7 +69,7 @@ def chart(out,p,units):
         raise ValueError('nonpositive datum on a log axis')
     xform=math.log10 if transform=='log10' else float
     marks=[]
-    left=max(170,30+max(width(g) for g in group_names)*10)
+    left=max(170,30+max(width(g) for g in group_names)*10,32+max(text_span(g,17) for g in group_names))
     right=left+790
     layout=p.get('layout','wide')
     if layout not in ('wide','single85') or type(p.get('allow_offset',False)) is not bool:
@@ -71,6 +78,8 @@ def chart(out,p,units):
     if compact:
         left=max(94,26+max(width(g) for g in group_names)*10)
         if left>164: raise ValueError('use a concise verified group label or a wider layout')
+        left=max(left,20+max(text_span(g,17) for g in group_names))
+        if left>198: raise ValueError('use a concise verified group label or a wider layout')
         right=372
     groups=[]
     vals=[]
@@ -78,7 +87,7 @@ def chart(out,p,units):
         us=[u for u in units if u['group']==g]
         xs=[u['value'] for u in us]
         mu=st.mean(xs)
-        sd=st.stdev(xs) if len(xs)>1 else None
+        sd=sample_sd(xs) if len(xs)>1 else None
         # On a log axis use the observed range, never clip a nonpositive SD endpoint.
         segment=(min(xs),max(xs)) if transform=='log10' else ((mu-sd,mu+sd) if sd is not None else None)
         groups.append(dict(group=g,n=len(xs),mean=mu,sd=sd,segment=segment))
@@ -102,12 +111,12 @@ def chart(out,p,units):
     ET.SubElement(svg,'title').text=title
     if compact:
         if width(measure)>29: raise ValueError('use a shorter verified label or a wider layout')
-        label(14,25,title,19,font_weight='bold',id='audit-title')
+        label(14,25,title,fit(title,408,19),font_weight='bold',id='audit-title')
         label(14,52,'圆点：分析单位　菱形：算术均值',16,id='audit-symbols')
         label(14,75,'线段：'+definition,15,id='audit-spread')
     else:
-        label(22,35,title,21,font_weight='bold',id='audit-title')
-        label(22,64,'圆点代表一个分析单位，菱形代表算术均值。横线代表'+definition+'。',15)
+        label(22,35,title,fit(title,right+36,21),font_weight='bold',id='audit-title')
+        label(22,64,'圆点代表一个分析单位，菱形代表算术均值。横线代表'+definition+'。',15,id='audit-spread')
     y=89
     summary_baselines=[]
     for i,r in enumerate(groups):
@@ -161,12 +170,13 @@ def chart(out,p,units):
         x=left+(right-left)*k/(len(labels)-1)
         line(x,y,x,y+6,'#193753',id=f'audit-tick-{k}')
         label(x,y+26,t,16 if compact else 14,anchor='middle',id=f'audit-label-{k}')
-    label(216 if compact else (left+right)/2,y+59,measure+(' · log₁₀' if transform=='log10' else ' · 线性轴'),16,anchor='middle',id='audit-measure')
+    axis_text=measure+(' · log₁₀' if transform=='log10' else ' · 线性轴')
+    label(216 if compact else (left+right)/2,y+59,axis_text,fit(axis_text,404 if compact else 922,16),anchor='middle',id='audit-measure')
     offset_note=''
     if offset:
         offset_note='原值 = '+offset+' + 刻度值（'+p['unit']+'）'
         if width(offset_note)>47: raise ValueError('offset note too long for target width')
-        label(216,y+84,offset_note,16,anchor='middle',font_weight='bold',id='audit-offset')
+        label(216,y+84,offset_note,fit(offset_note,404,16),anchor='middle',font_weight='bold',id='audit-offset')
     w,h=(432 if compact else right+80),y+82+(25 if offset else 0)
     svg.attrib.update(width='85mm' if compact else str(w),height=f'{85*h/w:.6f}mm' if compact else str(h),viewBox=f'0 0 {w} {h}')
     ET.ElementTree(svg).write(out/'figure.svg',encoding='utf-8',xml_declaration=True)
