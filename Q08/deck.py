@@ -23,6 +23,79 @@ def run(fn):
         print(json.dumps({"ok":False,"reason":str(e),"type":type(e).__name__},ensure_ascii=False))
         raise SystemExit(1)
 
+_NOTE_DAY=r"(?:Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?)"
+_NOTE_MONTH=(r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
+             r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)")
+_NOTE_TIME=r"(?:[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?: ?(?:AM|PM))?)"
+_NOTE_DATE=(
+    r"(?:[0-9]{1,4}(?:[. /-][0-9]{1,4}){1,2}"
+    r"|(?:[0-9]{2,4}年)?[0-9]{1,2}月[0-9]{1,2}日(?:[ （(]*(?:星期|周)[一二三四五六日天][ ）)]*)?"
+    r"|(?:"+_NOTE_DAY+r"\.?,? )?(?:"+_NOTE_MONTH+r"\.? [0-9]{1,2}|[0-9]{1,2} "+_NOTE_MONTH+r"\.?),? [0-9]{2,4})"
+)
+_NOTE_DATE_CACHE=re.compile(r"(?:"+_NOTE_DATE+r"(?: (?:上午|下午)?"+_NOTE_TIME+r")?|"+_NOTE_TIME+r")",re.I)
+# Additional documented Office formats are only valid for the corresponding field type.
+_NOTE_ABBR_MONTH=r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
+_NOTE_ADDITIONAL_DATES={
+    "datetime5":r"(?:0?[1-9]|[12][0-9]|3[01])-"+_NOTE_ABBR_MONTH+r"-[0-9]{2}",
+    "datetime6":_NOTE_MONTH+r" [0-9]{2}",
+    "datetime7":_NOTE_ABBR_MONTH+r"-[0-9]{2}",
+}
+def note_date_cache(value,typ):
+    extra=_NOTE_ADDITIONAL_DATES.get(typ)
+    return len(value)<=48 and bool(_NOTE_DATE_CACHE.fullmatch(value) or extra and re.fullmatch(extra,value,re.I))
+
+def notes_field(kind,body,allowed):
+    # Only auto fields; never exempt a regular run or a free-form date/footer.
+    fields=body.findall(A+"p/"+A+"fld")
+    if len(fields)!=1:return
+    field=fields[0]
+    typ=field.get("type","").lower()
+    t=field.find(A+"t")
+    if t is None:return
+    value=clean(t.text or "")
+    if (kind=="sldNum" and typ=="slidenum" and re.fullmatch(r"[0-9]{1,9}|<#>|‹#›",value)
+        or kind=="dt" and re.fullmatch(r"datetime(?:figureout|[1-9]|1[0-3])?",typ)
+        and note_date_cache(value,typ)):
+        allowed.add(t)
+
+def flag(node,key,part):
+    value=node.get(key,"0" if key=="hidden" else "1")
+    need(value in {"0","false","1","true"},part+": unknown "+key)
+    return value in {"1","true"}
+
+_FILLS={A+k for k in ("noFill","solidFill","gradFill","blipFill","pattFill","grpFill")}
+
+def visible_objects(tree,part):
+    pending=list(tree)
+    while pending:
+        shape=pending.pop()
+        meta=shape.find("./*/"+P+"cNvPr")
+        if meta is not None and flag(meta,"hidden",part):continue
+        if shape.tag in {P+"sp",P+"pic",P+"graphicFrame",P+"cxnSp",P+"grpSp"}:
+            yield shape
+            if shape.tag!=P+"grpSp":continue
+        pending.extend(shape)
+
+def notes_master(root,part,body_idx):
+    tree=root.find(P+"cSld/"+P+"spTree")
+    need(tree is not None,part+": missing notes master tree")
+    allowed=set(); seen=set()
+    for sp in tree.findall(P+"sp"):
+        ph=sp.find(P+"nvSpPr/"+P+"nvPr/"+P+"ph")
+        body=sp.find(P+"txBody")
+        if ph is None or body is None:continue
+        kind=ph.get("type")
+        if kind not in {"body","dt","sldNum"}:continue
+        need(kind not in seen,part+": duplicate notes master placeholder; inspect manually")
+        seen.add(kind)
+        if kind=="body" and body_idx is not None and ph.get("idx","0")==body_idx:
+            # The local body contains the actual reviewed note; its master body is the template.
+            allowed.update(body.findall(A+"p/"+A+"r/"+A+"t"))
+        elif kind in {"dt","sldNum"}:
+            notes_field(kind,body,allowed)
+    need(all(t in allowed or not clean(t.text or "") for t in root.iter(A+"t")),
+         part+": unregistered inherited notes text; inspect manually")
+
 class Deck:
     def __init__(self,file):
         self.z=ZipFile(file)
@@ -60,11 +133,108 @@ class Deck:
         if optional and not matches:return None
         need(len(matches)==1 and matches[0],f"{name}: missing or ambiguous {kind}")
         return matches[0]
+    def composition(self,layers,notes=False):
+        """Local page first. A hidden master-shape layer may still supply a background."""
+        owner=layers[0][0]
+        fmt=None
+        def style(ref):
+            nonlocal fmt
+            raw=ref.get("idx","").strip()
+            need(re.fullmatch(r"[0-9]+",raw),owner+": invalid fill index")
+            idx=int(raw)
+            if idx in (0,1000):return None
+            if fmt is None:
+                for part,_ in layers:
+                    override=self.target(part,"themeOverride",True)
+                    if override:
+                        theme=self.xml(override)
+                        need(theme.tag==A+"themeOverride",part+": invalid theme override")
+                        fmt=theme.find(A+"fmtScheme")
+                        if fmt is not None:break
+                if fmt is None:
+                    theme=self.xml(self.target(layers[-1][0],"theme"))
+                    fmt=theme.find(A+"themeElements/"+A+"fmtScheme")
+            need(fmt is not None,owner+": missing theme format scheme")
+            lists=fmt.findall(A+("bgFillStyleLst" if idx>1000 else "fillStyleLst"))
+            need(len(lists)==1,owner+": missing or ambiguous fill list")
+            seq=lists[0]
+            k=idx-1001 if idx>1000 else idx-1
+            need(k<len(seq) and seq[k].tag in _FILLS,
+                 owner+": unresolved theme fill "+raw)
+            return seq[k]
+        def guard(fill,part):
+            if fill is None:return
+            need(not any(o.tag in {A+"blipFill",P+"blipFill",A+"blip"} for o in fill.iter()),
+                 part+": image fill; inspect manually")
+        for part,node in layers:
+            bg=node.find(P+"cSld/"+P+"bg")
+            if bg is None:continue
+            choices=[x for x in bg if x.tag in {P+"bgPr",P+"bgRef"}]
+            need(len(choices)==1,part+": unresolved background")
+            choice=choices[0]
+            guard(style(choice) if choice.tag==P+"bgRef" else choice,part)
+            break
+        for j,(part,node) in enumerate(layers):
+            if j and not flag(layers[j-1][1],"showMasterSp",layers[j-1][0]):break
+            tree=node.find(P+"cSld/"+P+"spTree")
+            need(tree is not None,part+": missing shape tree")
+            for shape in visible_objects(tree,part):
+                if shape.tag in {P+"pic",P+"graphicFrame"}:
+                    need(not j and not notes,part+": inspect inherited or notes graphic manually")
+                    continue  # Local slide illustrations require visual/source review.
+                ph=shape.find(P+"nvSpPr/"+P+"nvPr/"+P+"ph")
+                if j and not notes and ph is None and shape.tag==P+"sp":
+                    tx=shape.find(P+"txBody")
+                    need(tx is None or not any(clean(t.text or "") for t in tx.iter(A+"t")),
+                         part+": unregistered inherited text; inspect manually")
+                prop=shape.find(P+"grpSpPr" if shape.tag==P+"grpSp" else P+"spPr")
+                guard(prop if shape.tag==P+"grpSp" else shape,part)
+                if prop is not None and any(x.tag in _FILLS for x in prop):continue
+                refs=shape.findall(P+"style/"+A+"fillRef")
+                need(len(refs)<=1,part+": ambiguous shape fill")
+                if refs:guard(style(refs[0]),part)
+    def slide_graphics(self,page,slide):
+        layers=[(page,slide)]
+        for kind in ("slideLayout","slideMaster"):
+            part=self.target(layers[-1][0],kind,True)
+            if not part:break
+            layers.append((part,self.xml(part)))
+        self.composition(layers)
     def notes(self,name):
         n=self.target(name,"notesSlide",True)
         if not n: return ""
-        return "\n".join(t for node in self.xml(n).iter(P+"sp")
-            if node.find(".//"+P+"ph[@type='body']") is not None for t in lines(node) if t)
+        root=self.xml(n)
+        tree=root.find(P+"cSld/"+P+"spTree")
+        need(tree is not None,n+": missing notes tree")
+        allowed=set(); result=[]; seen=set(); body_idx=None
+        for sp in tree.findall(P+"sp"):
+            ph=sp.find(P+"nvSpPr/"+P+"nvPr/"+P+"ph")
+            kind=ph.get("type") if ph is not None else None
+            body=sp.find(P+"txBody")
+            if body is None or kind not in {"body","sldNum","dt"}:continue
+            need(kind not in seen,n+": duplicate notes placeholder; inspect manually")
+            seen.add(kind)
+            if kind=="body":
+                body_idx=ph.get("idx","0")
+                meta=sp.find(P+"nvSpPr/"+P+"cNvPr")
+                need(meta is not None and meta.get("hidden","0") in {"0","false"},n+": hidden notes body")
+                for para in body.findall(A+"p"):
+                    runs=para.findall(A+"r/"+A+"t")
+                    allowed.update(runs)
+                    value=clean("".join(t.text or "" for t in runs))
+                    if value:result.append(value)
+            else:
+                notes_field(kind,body,allowed)
+        need(all(t in allowed or not clean(t.text or "") for t in root.iter(A+"t")),
+             n+": unregistered notes text; inspect manually")
+        layers=[(n,root)]
+        master=self.target(n,"notesMaster",True) or self.target("ppt/presentation.xml","notesMaster",True)
+        if master:
+            template=self.xml(master)
+            notes_master(template,master,body_idx if result else None)
+            layers.append((master,template))
+        self.composition(layers,notes=True)
+        return "\n".join(result)
     def refs(self,part,node):
         """Follow embedded assets, excluding implicit presentation links."""
         rel=self.rels(part)

@@ -24,21 +24,23 @@ description: 从论文、补充表和图注组织可编辑学术报告，逐页�
 
 ## 最小调用
 
+脚本从 `$SKILL`（SKILL.md 所在目录）调用，paper.py 与 deck.py 放在同一目录。在 `/app/work` 或任务授权的工作区运行，输入和输出的相对路径均以该工作区为准。下文 `python` 指已确认的 Python 3 解释器，生成在 CPython 3.12.14 上实测，`audit` 和浓度复核只用标准库。仅 `build` 需要 [PyPI 发布的 python-pptx 1.0.2](https://pypi.org/project/python-pptx/1.0.2/)。优先使用已预装同版；只有获准安装且官方源可访问时，才在授权工作区的隔离 Python 环境中运行 `python -m pip install --index-url https://pypi.org/simple python-pptx==1.0.2`。无法安装时，用环境已获准的演示工具在副本上制作，再调用 `audit`；不为审计安装该库。
+
 程序示例使用虚构的材料数据。sources.json 为 `{"p.2 表 1":"方案甲均值 5.0 MPa。仅指本批次。","p.3 方法":"先说明样品的测试条件。"}`。plan.json 为
 ```json
 {"count":1,"seconds":50,"slides":[{"title":"研究结果","point":"方案甲均值 5.0 MPa","loc":"p.2 表 1","limit":"仅指本批次。","seconds":40,"note":"先说明样品的测试条件。","field_sources":{"note":"p.3 方法"},"facts":["5.0 MPa"]}]}
 ```
-在工作区运行 `python "$SKILL/paper.py" build plan.json sources.json draft.pptx`，换为 audit 复查已保存文件。返回 audit 数组，示例首项以 page 1 对应 location “p.2 表 1”。build 需要 python-pptx，audit 只用标准库。严格模式把标题、证据原句、限制和定位各当作单独段落，并检查备注。多来源、长句或改写段落应单独做映射，不得为让脚本通过而改写原文。脚本不识别语义推论，数值同现也不能证明组别正确。
+在工作区运行 `python "$SKILL/paper.py" build plan.json sources.json draft.pptx`，换为 audit 复查已保存文件。返回 audit 数组，示例首项以 page 1 对应 location “p.2 表 1”。严格模式把标题、证据原句、限制和定位各当作单独段落，并检查备注。多来源、长句或改写段落应单独做映射，不得为让脚本通过而改写原文。脚本不识别语义推论，数值同现也不能证明组别正确。
 
 ## 给评审的可查证结果
 
 - 数值与组别、误差类型和单位成组回查。举例，12.4±0.8 mM (SD) 换成 μM 时数值和误差都必须乘 1000，且 SD 不得擅改为 SEM。图中裁剪检查 a:srcRect 各边及可视内容，尤其图例、单位和面板号。移动图片后检索备注中的“见左下”等方位词，改用稳定面板号，并按编辑权限处理。
-- 将完成稿重新打开，用可用的演示软件实际渲染。若环境有 LibreOffice，可运行 `soffice -env:UserInstallation=file:///app/work/isolated_profile --headless --convert-to pdf --outdir /app/work/preview final.pptx`，其中输出目录及专用配置路径按实际环境换成全新工作目录。再用 `pdftoppm -png -r 120 /app/work/preview/final.pdf /app/work/preview/page` 逐页查看，核对页数、溢出、边缘、遮挡、字体替换、图表可读性与隐藏页规则。修改后重新导出复查。缺渲染器时明确记录未验证范围，严禁把结构检查当成目视通过。
+- 将完成稿重新打开，用可用的演示软件实际渲染。若环境已预装且允许使用 [LibreOffice](https://www.libreoffice.org/) 和 [Poppler](https://poppler.freedesktop.org/)，先运行 `soffice --version` 与 `pdftoppm -v` 记录实际版本，再运行 `soffice -env:UserInstallation=file:///app/work/isolated_profile --headless --convert-to pdf --outdir /app/work/preview final.pptx`，其中输出目录及专用配置路径按实际环境换成全新工作目录。再用 `pdftoppm -png -r 120 /app/work/preview/final.pdf /app/work/preview/page` 逐页查看，核对页数、溢出、边缘、遮挡、字体替换、图表可读性与隐藏页规则。修改后重新导出复查。缺渲染器时明确记录未验证范围，严禁把结构检查当成目视通过。
 - 保留可编辑 PPTX 和真实预览，按任务约定附逐页依据或改动记录及相关导出物。仅将指定成品写到实际输出目录。按原始 output_contract 生成 result.json，沿用 case_id、字段名、字段类型及相对路径，逐个验证存在且非空。中间文件和示例不混入交付。若工具返回 ok 为 false，按 reason 修复或转人工精查。render_checked 为 false 表示另需真实渲染。
 
 ## 复核补充
 
-来源摘录继续逐字对照。任务允许浓度换算时，另存原始摘录、转换依据与算式，对照浓度值和离散量同步缩放，严禁把 SD 改写为 SEM。可独立调用 python concentration.py "0.0124±0.0008 M (SD)" "12.4±0.8 mM (SD)"。仅支持非负十进制的 M、mM、μM、nM，非零返回码需复核。此工具不改写原文摘录或页面，换算成品单独核对样本、组别、位置和有效位数，不能给未验证的质量浓度换算放行。
+来源摘录继续逐字对照。任务允许浓度换算时，另存原始摘录、转换依据与算式，对照浓度值和离散量同步缩放，严禁把 SD 改写为 SEM。可独立调用 `python "$SKILL/concentration.py" "0.0124±0.0008 M (SD)" "12.4±0.8 mM (SD)"`。仅支持非负十进制的 M、mM、μM、nM，非零返回码需复核。此工具不改写原文摘录或页面，换算成品单独核对样本、组别、位置和有效位数，不能给未验证的质量浓度换算放行。
 
 ## 边界情形的复核
 
@@ -50,3 +52,9 @@ description: 从论文、补充表和图注组织可编辑学术报告，逐页�
 新增或改写的数字段落需要绑定本页明确的论文页码、表图或小节，并人工核对人群、分母、单位、时间点和方向；同一数值出现在来源中不等于支持该结论。页码、图号等结构性数字须明确区分。例：从 20% 到 25% 是 +5 个百分点、相对 +25%；将二者互换必须退回。
 
 严格回读只放行计划内的可见段落及本页 loc 对应的独立图表编号（例如 p.2 Fig. 2 对应 Figure 2）；未登记的定性和定量内容，以及额外备注，均须核对。标题、局限、备注中的主张也需要逐段匹配证据，可用 field_sources 为各字段指定其他已核实位置。仅固定栏目标题或固定转场提示免引。需要改写、派生量、翻译或综合多个来源时，按前述逐项核证的路径保留原句与推导；不得让自动回读替代语义判断。
+
+## 标题与可见性
+
+严格回读核对原生标题占位符（含按 idx 继承的 title、ctrTitle）或自建稿中名为 title 的文本框，按名称逐框检查 point、limit、loc。无固定槽位的正文按独立段落和出现次数回读。普通文本框模板可在该页计划中按实际形状 ID 增加 field_shapes，例如 {"title":"2","point":"3","limit":"4","loc":"5"}，不要猜测 ID。隐藏页、隐藏文字或组、冲突或无法定位的标题转人工核对；任务要求保留隐藏页时另列清单，不擅自删除或取消隐藏。此检查不判断透明度、遮挡或几何位置，必须另查实际放映与导出预览。
+
+继承对象与备注：沿当前页、版式、母版及备注页、备注母版分别检查。showMasterSp 仅作用于继承形状，不屏蔽背景。遇到可见继承图片或图形框、备注图形、直接或实际引用的图片填充，或不能解析的有效填充引用，转人工核对；仅查最近一级指定背景，优先显式填充，不以主题库存图判错。幻灯片本页插图、图表仍需与来源和实际预览逐项核对。占位符格式继承、群组、特殊扩展及日期或页码字段的最终显示需实开核实；缓存格式检查不校验日历真伪。备注正文以本页内容为准，同索引备注母版样例不作讲稿。
