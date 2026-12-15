@@ -28,6 +28,38 @@ def exact_plain_lines(sp):
     need(not any(paras) or all(paras),"intentional blank paragraphs need preservation")
     return [t for t in paras if t]
 
+def paragraph_margins(sp, context):
+    """Presence matters: explicit zero can override a master setting."""
+    style=sp.find("./"+P+"txBody/"+A+"lstStyle")
+    need(style is None or not len(style), f"{context}: local list style needs native editing")
+    result=[]
+    for i,para in enumerate(sp.iter(A+"p"),1):
+        name=f"{context}, paragraph {i}"
+        props=para.findall(A+"pPr")
+        need(len(props)<=1,f"{name}: duplicate paragraph properties")
+        values={}
+        if props:
+            pr=props[0]
+            need(not (set(pr.attrib)-{"lvl","marL","marR","indent"}),f"{name}: other local paragraph settings")
+            need(not any(k.tag!=A+"defRPr" for k in pr),f"{name}: list, tabs or explicit spacing needs native editing")
+            for k in ("marL","marR","indent"):
+                if k in pr.attrib:
+                    n=int(pr.get(k))
+                    need((-51206400 if k=="indent" else 0)<=n<=51206400,f"{name}: {k} out of range")
+                    values[k]=str(n)
+        result.append(values)
+    return result
+
+def offsets(node,context):
+    result={}
+    for sp in node.findall("./"+P+"cSld/"+P+"spTree/"+P+"sp"):
+        ph=sp.find("./"+P+"nvSpPr/"+P+"nvPr/"+P+"ph")
+        if ph is None or ph.get("type") in {"dt","sldNum","ftr"}:continue
+        if not any(lines(sp)):continue
+        idx=slot_index(ph)
+        result[idx]=paragraph_margins(sp,f"{context}, placeholder {idx}")
+    return result
+
 def check_plain_notes(deck,page):
     part=deck.target(page,"notesSlide",True)
     if not part:return
@@ -37,6 +69,7 @@ def check_plain_notes(deck,page):
         need(bodies[0].find(".//"+A+"fld") is None and bodies[0].find(".//"+A+"br") is None,
              "special speaker note fields or manual breaks")
         exact_plain_lines(bodies[0])
+        need(not any(paragraph_margins(bodies[0],page+" notes")),page+": indented notes need native editing")
 
 def slots(node):
     result={}
@@ -103,6 +136,53 @@ def verify_target_geometry(shape,size,idx,kind,master):
          f"zero-size or out-of-canvas {scope} text box at idx {idx}; repair template copy or choose an appropriate layout")
     need(int(xfrm.get("rot","0"))==0 and all(xfrm.get(k,"0") in ("0","false") for k in ("flipH","flipV")),
          f"rotated or flipped target text at idx {idx} needs manual visual review")
+    return w
+
+def usable_width(shape,w,kind,master,idx):
+    # A paragraph is laid out inside the text frame, not across the entire shape.
+    # Local settings override inherited master values on a per-attribute basis.
+    def body(node):return node.find("./"+P+"txBody/"+A+"bodyPr")
+    base="title" if kind in {"title","ctrTitle"} else "body"
+    refs=[sp for sp in master.findall("./"+P+"cSld/"+P+"spTree/"+P+"sp")
+          if any(ph.get("type")==base for ph in sp.findall("./"+P+"nvSpPr/"+P+"nvPr/"+P+"ph"))]
+    need(len(refs)<=1,f"ambiguous master text settings at idx {idx}")
+    opts={}
+    for element in refs+[shape]:
+        pr=body(element)
+        if pr is not None:opts.update(pr.attrib)
+    need(int(opts.get("numCol","1"))==1 and opts.get("vert","horz")=="horz"
+         and int(opts.get("rot","0"))==0,f"multi-column, vertical or rotated text at idx {idx} needs native review")
+    l,r=(int(opts.get(k,"91440")) for k in ("lIns","rIns"))
+    need(l>=0 and r>=0 and l+r<w,f"unsupported or empty text area at idx {idx}")
+    # Unspecified paragraph attributes inherit independently; explicit 0 is not missing.
+    defaults={}
+    style=master.find("./"+P+"txStyles/"+P+base+"Style")
+    for st in [style]+[sp.find("./"+P+"txBody/"+A+"lstStyle") for sp in refs+[shape]]:
+        if st is None:continue
+        for key in ("defPPr","lvl1pPr"):
+            elem=st.find(A+key)
+            if elem is not None:defaults.update(elem.attrib)
+    return w-l-r,defaults
+
+def visible(node):
+    need(node.get("show","1") in ("1","true") and node.get("showMasterSp","1") in ("1","true"),"hidden slide or master")
+    need(all(s.get("hidden","0") in ("0","false") for s in node.iter(P+"cNvPr")),"hidden object needs review")
+    need(node.find(P+"timing") is None and node.find(P+"transition") is None,"animated slide")
+
+def check_output(node,layout):
+    visible(node)
+    target={slot_index(ph):ph for ph in layout.iter(P+"ph")}
+    seen=set()
+    for ph in node.iter(P+"ph"):
+        idx=slot_index(ph)
+        need(idx not in seen and idx in target,"unbound or duplicate output placeholder")
+        seen.add(idx)
+        for key,default in (("type","obj"),("orient","horz"),("sz","full")):
+            need(ph.get(key,default)==target[idx].get(key,default),f"output placeholder {idx}: {key} mismatch")
+    for pr in node.iter(A+"bodyPr"):
+        need(not pr.attrib and not len(pr),"local text frame override")
+    for sp in node.iter(P+"sp"):
+        need(sp.find("./"+P+"spPr/"+A+"xfrm") is None,"local geometry override")
 
 def mapping(src,template,rows):
     layouts=list(available(template))
@@ -113,8 +193,7 @@ def mapping(src,template,rows):
         check_plain_notes(src,page)
         need(not re.search(r"左上|左下|右上|右下|左图|右图|上图|下图|(?:top|bottom|upper|lower)[ -](?:left|right)",src.notes(page),re.I),"directional notes need visual review")
         need(not any(any(int(v)!=0 for v in box.attrib.values()) for box in node.iter(A+"srcRect")),"cropped image requires manual review")
-        need(node.get("show","1") not in ("0","false"),"hidden slide")
-        need(node.find(P+"timing") is None and node.find(P+"transition") is None,"animated slide")
+        visible(node)
         need(all(t in {"notesSlide","slideLayout"} for t,_,_ in src.rels(page).values()),"special page relationship")
         old={k:v for k,v in slots(node)[0].items() if v}
         need(old and set(old)==set(row["map"]),"unmapped or absent source text")
@@ -138,6 +217,8 @@ def mapping(src,template,rows):
         seen={slot_index(v) for v in node.iter(P+"ph")}
         need(set(old)<=seen,"source slot missing declaration")
         expected={}
+        source_offsets=offsets(node,page)
+        mapped_offsets={}
         for key,val in row["map"].items():
             need(type(val) is int and 0<=val<0xffffffff,"target slot must be a nonnegative integer")
             skey=str(val)
@@ -164,8 +245,15 @@ def mapping(src,template,rows):
             role=roles.get(incoming if incoming is not None else inherited)
             need(role and role==roles.get(inherited),f"source and its layout disagree at idx {key}")
             need(role==roles.get(outgoing),"semantic placeholder mismatch")
-            verify_target_geometry(layout_text[j],template.size,j,outgoing,master_xml)
-        data.append((i,layout,expected,src.notes(page)))
+            width=verify_target_geometry(layout_text[j],template.size,j,outgoing,master_xml)
+            width,defaults=usable_width(layout_text[j],width,outgoing,master_xml,j)
+            mapped_offsets[j]=source_offsets[key]
+            for num,values in enumerate(mapped_offsets[j],1):
+                left,right,indent=(int(values.get(k,defaults.get(k,0))) for k in ("marL","marR","indent"))
+                need(left>=0 and right>=0 and ("indent" not in values or left+indent>=0)
+                     and left+right+max(indent,0)<width,
+                     f"{page} placeholder {key}, paragraph {num}: margin does not fit target text area after insets")
+        data.append((i,layout,expected,src.notes(page),mapped_offsets))
     return data
 
 def build(template,data,out):
@@ -173,10 +261,17 @@ def build(template,data,out):
     p=Presentation(template)
     need(len(p.slides)==0,"prepare a zero-slide target retaining all masters")
     layouts=[lay for m in p.slide_masters for lay in m.slide_layouts]
-    for i,_,expected,notes in data:
+    for i,_,expected,notes,margins in data:
         page=p.slides.add_slide(layouts[i])
         for idx,paras in expected.items():
-            page.placeholders[int(idx)].text="\n".join(paras)
+            shape=page.placeholders[int(idx)]
+            shape.text="\n".join(paras)
+            segments=shape.text_frame.paragraphs
+            need(len(segments)==len(margins[idx]), "paragraph count changed")
+            for para,settings in zip(segments,margins[idx]):
+                if settings:
+                    props=para._p.get_or_add_pPr()
+                    for k,v in settings.items():props.set(k,v)
         if notes:page.notes_slide.notes_text_frame.text=notes
     with output_file(out) as fh:p.save(fh)
 
@@ -190,17 +285,22 @@ def main(mode,template,pptx=None,map_path=None,out=None):
         with Deck(out) as d:
             need(d.size==t.size and len(d.pages)==len(data),"size or page count")
             report=[]
-            for i,(part,(_,layout,expected,notes)) in enumerate(zip(d.pages,data),1):
+            for i,(part,(_,layout,expected,notes,margins)) in enumerate(zip(d.pages,data),1):
                 master=t.target(layout,"slideMaster")
                 needed=[t.fingerprint(n) for n in (layout,master,t.target(master,"theme"))]
                 need(d.chain(part)==needed,f"page {i} layout/master/theme drift")
                 tree=d.xml(part)
+                check_output(tree,t.xml(layout))
                 body,automatic=slots(tree)
                 check_plain_notes(d,part)
                 current={k:v for k,v in body.items() if v}
                 need(current==expected and d.notes(part)==notes,f"page {i} content loss")
-                for sp in tree.iter(P+"sp"):
-                    need(sp.find("./"+P+"spPr/"+A+"xfrm") is None,"local geometry override")
+                observed=offsets(tree,part)
+                for key,wanted in margins.items():
+                    got=observed.get(key,[])
+                    need(len(got)==len(wanted),f"page {i}, placeholder {key}: paragraph count")
+                    for n,(a,b) in enumerate(zip(wanted,got),1):
+                        need(a==b,f"page {i}, placeholder {key}, paragraph {n}: explicit margins {a} became {b}")
                 report.append({"slide":i,"layout":layout,"occupied":list(current),"automatic_placeholders":automatic})
             return report
 if __name__=="__main__":run(main)
