@@ -11,13 +11,15 @@ description: 把学术演示迁移至真实目标母版，核对占位符继承�
 
 ## 使用范围与调用
 
-在可写工作区查版式。自动 build 只接受保留所有母版的零页目标稿和普通占位符文本；编号从零按母版与版式列举顺序展开。
+在可写工作区查版式。将下列 $SKILL 设为实际脚本目录（例如挂载点 /skills/weekly-skill），在材料副本所在目录执行。自动 build 只接受保留所有母版的零页目标稿和普通占位符文本；编号从零按母版与版式列举顺序展开。
 
 - python "$SKILL/adapt.py" list template.pptx
 - python "$SKILL/adapt.py" build template.pptx input.pptx mapping.json adapted.pptx
 - python "$SKILL/adapt.py" audit template.pptx input.pptx mapping.json adapted.pptx
 
-mapping 示例为 [{"layout":1,"map":{"0":0,"1":1}}]；实际槽位从文件重新核对。build 依赖 python-pptx，audit 为标准库。结构回读验证页面 / 版式 / 母版 / 主题关联、文本、备注无丢失及无本地几何覆盖，不替代渲染。
+mapping 示例为 [{"layout":1,"map":{"0":0,"1":1}}]；实际槽位从文件重新核对。build 依赖 python-pptx，audit 为标准库。结构回读比对页面、版式、母版、主题关联、正文与普通讲者备注，排查本地几何覆盖。ok 为 true 时，render_checked 仍为 false。
+
+先查每页的备注页，不只读备注正文。辅助器只迁移普通讲者备注。隐藏的备注对象、独立文本框、表格、组合、非空业务页脚、混合自动字段或带链接的内容须转原生编辑，不能删掉后重试。按页保留其文字、位置关系与证据出处，在备注页和放映视图复核。自动日期、页码由目标模板处理，不承诺原字段或缓存值逐字复制；另查模板开关、备注母版与实际显示。
 
 ## 交付前验收
 

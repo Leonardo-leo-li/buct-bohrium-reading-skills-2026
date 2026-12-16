@@ -63,7 +63,33 @@ def offsets(node,context):
 def check_plain_notes(deck,page):
     part=deck.target(page,"notesSlide",True)
     if not part:return
-    bodies=[shape for shape in deck.xml(part).iter(P+"sp") if shape.find(".//"+P+"ph[@type='body']") is not None]
+    node=deck.xml(part)
+    need(all(s.get("hidden","0") in ("0","false") for s in node.iter(P+"cNvPr")),
+         page+": hidden notes object needs native review")
+    tree=node.find("./"+P+"cSld/"+P+"spTree")
+    need(tree is not None and all(x.tag in {P+"nvGrpSpPr",P+"grpSpPr",P+"sp"} for x in tree),
+         page+": grouped or graphic notes content needs native editing")
+    need(all(k in {"notesMaster","slide"} for k,_,_ in deck.rels(part).values())
+         and not any(k.startswith(R) for e in node.iter() for k in e.attrib),
+         page+": linked notes content needs native editing")
+    shapes=tree.findall(P+"sp")
+    need(len(shapes)==len(list(node.iter(P+"sp"))),page+": nested notes shapes need native editing")
+    bodies=[]
+    for sp in shapes:
+        ph=sp.findall("./"+P+"nvSpPr/"+P+"nvPr/"+P+"ph")
+        need(len(ph)==1,page+": extra notes shape needs native editing")
+        kind=ph[0].get("type")
+        if kind=="body":
+            bodies.append(sp)
+            continue
+        # A notes-page number or timestamp can be regenerated. Free text cannot.
+        fields=list(sp.iter(A+"fld"))
+        auto={t for field in fields for t in field.iter(A+"t")}
+        need(kind in {"sldImg","sldNum","dt","hdr","ftr"} and
+             all((kind=="sldNum" and f.get("type")=="slidenum") or
+                 (kind=="dt" and re.fullmatch(r"datetime(?:[1-9]|1[0-3])?",f.get("type",""))) for f in fields) and
+             all(t in auto or not t.text for t in sp.iter(A+"t")),
+             page+": non-automatic notes content needs native editing")
     need(len(bodies)<=1,"ambiguous speaker note placeholders")
     if bodies:
         need(bodies[0].find(".//"+A+"fld") is None and bodies[0].find(".//"+A+"br") is None,
