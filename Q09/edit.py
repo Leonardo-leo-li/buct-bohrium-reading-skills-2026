@@ -1,11 +1,29 @@
 """Guard one-run text edits with a slide id, shape id and exact preimage."""
-from deck import Deck,need,load,run,lines,P,A,output_file,sha
+from deck import Deck,need,load,run,clean,P,A,output_file
 from zipfile import ZipFile
+from collections import Counter
 import unicodedata
 
+def hidden(page,sp=None):
+    # Only explicit OOXML flags; not a proof of visibility or unobscured rendering.
+    if sp is None:
+        raw=page.get("show","true")
+        return {"false":True,"0":True,"true":False,"1":False}.get(raw)
+    nv=sp.find("./"+P+"nvSpPr/"+P+"cNvPr")
+    if nv is None:return None
+    raw=nv.get("hidden","false")
+    return {"false":False,"0":False,"true":True,"1":True}.get(raw)
+
+
 def shape(page,sid):
-    matches=[s for s in page.findall("./"+P+"cSld/"+P+"spTree/"+P+"sp")
-             if s.find("./"+P+"nvSpPr/"+P+"cNvPr").get("id")==str(sid)]
+    tree=page.find("./"+P+"cSld/"+P+"spTree")
+    need(tree is not None,"missing slide shapes")
+    sid=str(sid)
+    need(sum(p.get("id")==sid for p in tree.iter(P+"cNvPr"))==1,
+         "shape id missing or ambiguous across slide")
+    matches=[s for s in tree.findall(P+"sp")
+             if s.find("./"+P+"nvSpPr/"+P+"cNvPr") is not None
+             and s.find("./"+P+"nvSpPr/"+P+"cNvPr").get("id")==sid]
     need(len(matches)==1,"shape missing, grouped or ambiguous")
     return matches[0]
 
@@ -38,7 +56,10 @@ def plan(source,jobs):
         need(j["new"]==j["new"].strip(),"replacement has leading or trailing whitespace")
         preflight_replacement(j["old"],j["new"])
         page=source.xml(source.pages[source.ids.index(k[0])])
-        checked(shape(page,k[1]),j["old"])
+        chosen=shape(page,k[1])
+        need(hidden(page) is False and hidden(page,chosen) is False,
+             "hidden slide or shape, or unknown visibility flag; use native workflow")
+        checked(chosen,j["old"])
         idx[k]=j
     return idx
 
@@ -71,13 +92,47 @@ def verify(src,d,edits):
         need(src.fingerprint(part)==d.fingerprint(part,current),"other content changed in "+part)
     return {"edits":len(edits),"changed_pages":len(changed),"preserved_parts":len(src.z.namelist())-len(changed)}
 
+def preview(sp):
+    out=[]
+    for p in sp.iter(A+"p"):
+        parts=[""]
+        for n in p.iter():
+            if n.tag==A+"br":parts.append("")
+            elif n.tag==A+"t":parts[-1]+=n.text or ""
+        out.append("\n".join(clean(s) for s in parts))
+    return out
+
+
+def list_item(page,sp,counts):
+    # Display keeps real break positions; only old_exact is an editable preimage.
+    nv=sp.find("./"+P+"nvSpPr/"+P+"cNvPr")
+    sid=nv.get("id") if nv is not None else None
+    item={"shape_id":sid,"explicit_shape_hidden":hidden(page,sp),
+          "paragraphs":preview(sp),"old_exact":None}
+    if hidden(page) is not False or hidden(page,sp) is not False or sid is None or counts[sid]!=1:
+        return item
+    t=sp.find(".//"+A+"t")
+    if t is not None and t.text is not None:
+        try:
+            text=checked(sp,t.text).text
+            _screen_cells(text)
+        except ValueError:
+            return item
+        item["old_exact"]=text
+    return item
+
 def main(mode,pptx,plan_path=None,out=None):
     with Deck(pptx) as src:
         need(not any(s.startswith("_xmlsignatures/") for s in src.z.namelist()),"signed files unsupported")
         if mode=="list":
-            return [{"index":i,"slide_id":sid,"items":[{"shape_id":sp.find("./"+P+"nvSpPr/"+P+"cNvPr").get("id"),"paragraphs":lines(sp)}
-                 for sp in src.xml(page).findall("./"+P+"cSld/"+P+"spTree/"+P+"sp")]}
-                 for i,(sid,page) in enumerate(zip(src.ids,src.pages),1)]
+            rows=[]
+            for i,(sid,part) in enumerate(zip(src.ids,src.pages),1):
+                page=src.xml(part)
+                tree=page.find("./"+P+"cSld/"+P+"spTree")
+                counts=Counter(n.get("id") for n in tree.iter(P+"cNvPr")) if tree is not None else Counter()
+                items=[list_item(page,sp,counts) for sp in tree.findall(P+"sp")] if tree is not None else []
+                rows.append({"index":i,"slide_id":sid,"explicit_slide_hidden":hidden(page),"items":items})
+            return rows
         need(mode in ("edit","audit"),"list input.pptx | edit|audit input.pptx plan.json output.pptx")
         edits=plan(src,load(plan_path))
         if mode=="edit":patch(src,edits,out)

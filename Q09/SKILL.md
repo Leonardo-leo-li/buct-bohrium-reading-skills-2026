@@ -24,7 +24,7 @@ description: 根据学术汇报需求生成新稿或局部修订已有 PPTX，�
 
 ## 最小调用
 
-运行 `python "$SKILL/edit.py" list input.pptx` 读取可编辑对象。假设已核对原文，plan.json 示例为
+运行 `python "$SKILL/edit.py" list input.pptx` 列出对象。paragraphs 仅供浏览，会合并空白但保留实际软换行；将 old_exact 原样作为 old，不要去空格或改写。explicit_slide_hidden 和 explicit_shape_hidden 只报告 XML 显式隐藏标记；空值表示标记无法识别。显式隐藏页、隐藏形状、定位 ID 冲突、软换行等不走严格单行快捷修改。old_exact 为 null 时走完整流程，按授权和实际放映确认对象；不改动隐藏状态。假设已核对原文，plan.json 示例为
 ```json
 [{"slide_id":"256","shape_id":"2","old":"方案甲","new":"配方甲"}]
 ```
