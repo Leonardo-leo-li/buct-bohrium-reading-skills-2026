@@ -35,7 +35,7 @@ description: 需要根据给定素材与规范生成系列科研图或延续已�
 {"roles":{"ref":{"meaning":"参照组","source":"图例第1项","color":"#245399"}},"panels":[{"id":"A","file":"a.svg","protected_ids":[],"targets":[{"id":"nodeA","property":"fill","role":"ref","was":"#0066CC"}]}]}
 ```
 
-平台若将技能挂载到 `/skills/weekly-skill/`，在计划文件所在目录运行 `python -B /skills/weekly-skill/series.py plan.json new-dir`。本地示例在解压包根目录运行 `python -B series.py plan.json new-dir`（计划与脚本同目录）。示例输出 A.svg、roles.json 和 audit.json。新目录必须不存在。脚本只对明确选定的 SVG 叶节点修改直接声明的六位色号，拒绝歧义颜色、非预期旧值、保护子树、定义区及不支持的结构。它将修改回退后比较解析树，验证未选属性保持不变。角色真实性与渲染仍需独立确认。即使计划写了不同的 cue，辅助脚本也拒绝不同角色同用一个色值。同色语义区分走有证据的原生编辑，单独实查对象与图例。
+平台若将技能挂载到 `/skills/weekly-skill/`，在计划文件所在目录运行 `python -B /skills/weekly-skill/series.py plan.json new-dir`。本地示例在解压包根目录运行 `python -B series.py plan.json new-dir`（计划与脚本同目录）。示例输出 A.svg、roles.json 和 audit.json。新目录必须不存在。protected_ids 是非空字符串组成的数组，保护单个组也写成 ["AB"]，不可写成 "AB"。无保护对象时传 [] 或省略。roles 必须为非空对象，panels 为非空数组。每个角色以对象记录文字 meaning、source 和六位色号 color。若这些字段类型错误，脚本向标准错误输出一行 STOP: 诊断，非零退出，不创建输出目录。脚本只对明确选定的 SVG 叶节点修改直接声明的六位色号，拒绝歧义颜色、非预期旧值、保护子树、定义区及不支持的结构。它将修改回退后比较解析树，验证未选属性保持不变。角色真实性与渲染仍需独立确认。即使计划写了不同的 cue，辅助脚本也拒绝不同角色同用一个色值。同色语义区分走有证据的原生编辑，单独实查对象与图例。
 
 ## 边界情形的复核
 

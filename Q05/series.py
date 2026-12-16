@@ -109,11 +109,16 @@ def check_dashes(el,parents):
 
 def build(path):
     cfg = read_plan(path)
-    roles, panels = cfg["roles"], cfg["panels"]
-    require(roles and panels, "Need roles and at least one panel")
+    require(isinstance(cfg, dict), "Plan must be a JSON object")
+    roles, panels = cfg.get("roles"), cfg.get("panels")
+    require(isinstance(roles, dict) and roles, "roles must be a nonempty JSON object")
+    require(isinstance(panels, list) and panels, "panels must be a nonempty JSON array")
     for key, role in roles.items():
-        require(key and role["meaning"].strip() and role["source"].strip(), "Unresolved role")
-        require(re.fullmatch(r"#[0-9A-Fa-f]{6}", role["color"]), "Use explicit sRGB hex")
+        require(isinstance(role, dict), f"role definition must be a JSON object: {key!r}")
+        require(key and all(isinstance(role.get(k), str) and role[k].strip()
+                            for k in ("meaning","source")), f"Unresolved role: {key!r}")
+        color = role.get("color")
+        require(isinstance(color, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", color), "Use explicit sRGB hex")
     # A cue name in a plan does not establish that the mark and legend carry it.
     # Shared-color roles need an independent manual rendering audit, not this RGB-only helper.
     for k,r in roles.items():
@@ -132,7 +137,10 @@ def build(path):
         root, ids = svg(raw)
         original = copy.deepcopy(root)
         parents = {c:p for p in root.iter() for c in p}
-        protected = set(panel.get("protected_ids", []))
+        protected_ids = panel.get("protected_ids", [])
+        require(isinstance(protected_ids, list) and all(isinstance(k, str) and k for k in protected_ids),
+                "protected_ids must be an array of nonempty SVG IDs")
+        protected = set(protected_ids)
         require(protected.issubset(ids), "Missing protected object")
         require(panel["targets"], "Missing targets")
         trail = []
@@ -199,4 +207,7 @@ if __name__ == "__main__":
     try:
         main()
     except (OSError, ValueError, KeyError, TypeError, ET.ParseError) as exc:
-        sys.exit("STOP: " + str(exc))
+        # Keep the CLI diagnostic on one line without changing ordinary text.
+        separators = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+        detail = str(exc).translate({ord(c): repr(c)[1:-1] for c in separators})
+        sys.exit("STOP: " + detail)
