@@ -54,7 +54,9 @@ def replay(raw,p,start,end):
         action[k]=operations or ['copy']
     value,unit,metric=p['value'],p['unit'],p['metric']
     key=[row[k] for k in [*p['keys'],metric]]
-    why=['incomplete_key'] if any(not s.strip() for s in key) else []
+    why=['encoding_replacement'] if any('\ufffd' in v for v in raw.values()) else []
+    if any(not s.strip() for s in key):
+        why.append('incomplete_key')
     why.extend('disallowed:'+k for k,v in p.get('allow',{}).items() if row[k] not in v)
     authority=p['rules'].get(row[metric])
     r=dict(start=start,end=end,raw=raw,normalized=row,actions=action,key=key,state='rejected',value=None,
@@ -71,7 +73,9 @@ def replay(raw,p,start,end):
     r['marker']=kind
     if kind=='invalid':
         why.append('invalid_marker')
-    if kind=='missing' and row[unit]=='' and not why:
+    if kind=='missing' and row[unit]=='' and authority.get('allow_unitless_missing') is True:
+        if why:
+            return r
         r.update(state='missing',route='keep')
         action[value].append('preserve_missing')
         return r
@@ -88,13 +92,23 @@ def replay(raw,p,start,end):
     matches=[op for op in authority.get('operators',[]) if token.startswith(op)]
     op=max(matches,key=len) if matches else ''
     try:
-        numeric=exact(token[len(op):].strip() if op else token)*factor
+        number=token[len(op):]
+        between=0
+        if value in p.get('strip',[]):
+            number=number.strip()
+        elif op and authority.get('allow_limit_separator_space') is True:
+            while between<len(number) and number[between]==' ':
+                between+=1
+            number=number[between:]
+        numeric=exact(number)*factor
         interval=tuple(exact(authority[k]) if k in authority else None for k in ('min','max'))
         if (interval[0] is not None and numeric<interval[0]) or (interval[1] is not None and numeric>interval[1]):
             raise ValueError('out_of_bounds')
     except ValueError as e:
         why.append(str(e));return r
     action[unit].append('target_unit')
+    if between:
+        action[value].append('strip_limit_separator_space')
     action[value].append('scale_limit' if op else 'scale_observation')
     if op:
         r.update(route='keep',state='censored',operator=op,limit=print_decimal(numeric))
@@ -168,6 +182,7 @@ def verify(source,profile,out):
     def read(n):
         return json.loads((out/(n+'.json')).read_text(encoding='utf8'),object_pairs_hook=unique)
     rules=json.loads(profile.read_text(encoding='utf-8-sig'),object_pairs_hook=unique)
+    must('\ufffd' not in json.dumps(rules,ensure_ascii=False),'encoding replacement in profile')
     report,audit=read('report'),read('audit')
     must(same(read('rules'),rules),'profile content')
     for path,k in ((source,'sha256'),(profile,'rules_sha256')):
@@ -175,7 +190,15 @@ def verify(source,profile,out):
     with source.open(encoding=rules.get('encoding','utf-8-sig'),newline='') as f:
         reader=csv.reader(f,delimiter=rules.get('delimiter',','),strict=True)
         names=next(reader)
-        must(names==report['columns'] and len(names)==len(set(names)) and all(s.strip() for s in names),'headers')
+        must(names==report['columns'] and len(names)==len(set(names)) and all(s.strip() and '\ufffd' not in s for s in names),'headers')
+        required=set([*rules['keys'],rules['metric'],rules['value'],rules['unit']])
+        for key in ('strip','fold','aliases','allow'):
+            required.update(rules.get(key, []))
+        for rule in rules['rules'].values():
+            required.update(rule.get('qc',{}))
+            must(type(rule.get('allow_unitless_missing',False)) is bool, 'missing unit policy')
+            must(type(rule.get('allow_limit_separator_space',False)) is bool, 'limit separator space policy')
+        must(required<=set(names), 'missing required columns')
         end=reader.line_num
         expected,blanks=[],[]
         for cells in reader:

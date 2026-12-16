@@ -59,7 +59,9 @@ def validate(p):
     require(isinstance(p["rules"], dict) and p["rules"], "empty metric rules")
     for metric, r in p["rules"].items():
         require(metric.strip() and {"target", "factors"} <= set(r) <=
-                {"target", "factors", "missing", "invalid", "censored", "operators", "min", "max", "qc"}, "check metric rule")
+                {"target", "factors", "missing", "invalid", "censored", "operators", "min", "max", "qc", "allow_unitless_missing", "allow_limit_separator_space"}, "check metric rule")
+        require(isinstance(r.get("allow_unitless_missing", False), bool), "allow_unitless_missing must be boolean")
+        require(isinstance(r.get("allow_limit_separator_space", False), bool), "allow_limit_separator_space must be boolean")
         require(r["target"].strip() and r["factors"], "empty conversion")
         for unit, scale in r["factors"].items():
             require(unit.strip() and decimal(scale) > 0, "invalid scale")
@@ -104,6 +106,8 @@ def evaluate(raw, p, line, end):
     rec = dict(start=line, end=end, raw=raw, normalized=row, actions=actions, key=key,
                state="rejected", value=None, limit=None, operator=None, unit=None,
                factor=None, reasons=[], route="quarantine", linked_to=None)
+    if any("\ufffd" in word for word in raw.values()):
+        rec["reasons"].append("encoding_replacement")
     if any(not s.strip() for s in key):
         rec["reasons"].append("incomplete_key")
     for field, allowed in p.get("allow", {}).items():
@@ -121,7 +125,9 @@ def evaluate(raw, p, line, end):
     rec["marker"] = tag if tag != "observed" else None
     if tag == "invalid":
         rec["reasons"].append("invalid_marker")
-    if tag == "missing" and row[unit] == "" and not rec["reasons"]:
+    if tag == "missing" and row[unit] == "" and r.get("allow_unitless_missing", False):
+        if rec["reasons"]:
+            return rec
         rec.update(state="missing", route="keep")
         actions[measure].append("preserve_missing")
         return rec
@@ -136,16 +142,26 @@ def evaluate(raw, p, line, end):
         actions[measure].append("preserve_" + tag)
         return rec
     op = next((o for o in sorted(r.get("operators", []), key=len, reverse=True) if s.startswith(o)), "")
+    trimmed_limit_separator = False
     try:
         with localcontext() as ctx:
             ctx.prec = 180
             ctx.traps[Inexact] = True
-            y = decimal(s[len(op):].strip() if op else s) * factor
+            number = s[len(op):]
+            if op and measure in p.get("strip", []):
+                number = number.strip()
+            elif op and r.get("allow_limit_separator_space", False):
+                parsed = number.lstrip(" ")
+                trimmed_limit_separator = (parsed != number)
+                number = parsed
+            y = decimal(number) * factor
         require(not ("min" in r and y < decimal(r["min"]) or "max" in r and y > decimal(r["max"])), "out_of_bounds")
     except ValueError as exc:
         rec["reasons"].append(str(exc))
         return rec
     actions[unit].append("target_unit")
+    if trimmed_limit_separator:
+        actions[measure].append("strip_limit_separator_space")
     actions[measure].append("scale_limit" if op else "scale_observation")
     if op:
         rec.update(state="censored", operator=op, limit=render(y))
@@ -190,12 +206,13 @@ def digest(path):
 
 def run(source, profile, destination):
     p = json.loads(profile.read_text(encoding="utf-8-sig"), object_pairs_hook=pairs)
+    require("\ufffd" not in json.dumps(p, ensure_ascii=False), "encoding replacement in profile")
     validate(p)
     rows, blanks = [], []
     with source.open("r", encoding=p.get("encoding", "utf-8-sig"), newline="") as f:
         reader = csv.reader(f, delimiter=p.get("delimiter", ","), strict=True)
         names = next(reader, [])
-        require(names and all(n.strip() for n in names) and len(names) == len(set(names)), "invalid header")
+        require(names and all(n.strip() and "\ufffd" not in n for n in names) and len(names) == len(set(names)), "invalid header")
         wanted = set(p["keys"] + [p["unit"], p["value"], p["metric"]])
         for k in ("strip", "fold", "aliases", "allow"):
             wanted.update(p.get(k, []))
