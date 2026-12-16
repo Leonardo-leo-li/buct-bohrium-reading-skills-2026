@@ -109,14 +109,14 @@ def row_classification(raw,codes,parsed_codes,plan):
         if name not in plan:
             continue
         bound=plan[name]
-        threshold=(Decimal.from_float(bound) if kind is float and type(bound) is float
+        threshold=(Decimal.from_float(float(bound)) if kind is float and type(bound) in (float,Decimal)
                    else Decimal(str(bound)))
         if (name=='min' and value<threshold) or (name=='max' and value>threshold):
             return 'out_of_range',None
     return 'keep',value
 
 
-def read_artifact(path):
+def read_artifact(path, exact_decimal=False):
     def pairs(items):
         obj=dict(items)
         require(len(obj)==len(items),'duplicate JSON artifact key')
@@ -127,7 +127,7 @@ def read_artifact(path):
         approx=float(token)
         require(math.isfinite(approx) and (approx!=0 or Decimal(token)==0),
                 'JSON artifact number outside binary64 range')
-        return approx
+        return Decimal(token) if exact_decimal else approx
     return json.loads(path.read_text(encoding='utf8'),object_pairs_hook=pairs,
                       parse_constant=constant,parse_float=finite_float)
 
@@ -145,7 +145,7 @@ def checked_sd(values):
 def derive_units(trace,plan):
     unit=plan.get('unit')
     require(isinstance(unit,str) and bool(unit) and unit==unit.strip(),'missing or ambiguous declared unit')
-    require(all(type(plan[k]) in (int,float) and (type(plan[k]) is int or math.isfinite(plan[k])) for k in ('min','max') if k in plan) and plan.get('min',-math.inf)<=plan.get('max',math.inf),'invalid numeric bounds')
+    require(all(type(plan[k]) in (int,float,Decimal) and (type(plan[k]) is int or math.isfinite(plan[k])) for k in ('min','max') if k in plan) and plan.get('min',-math.inf)<=plan.get('max',math.inf),'invalid numeric bounds')
     row_units='unit_col' in plan
     groups=plan['groups']
     require(isinstance(groups,list) and all(isinstance(g,str) and g for g in groups)
@@ -231,7 +231,7 @@ def readback(out):
     marks=read_artifact(out/'marks.json')
     units=read_artifact(out/'units.json')
     trace=read_artifact(out/'audit.json')
-    plan=read_artifact(out/'plan.json')
+    plan=read_artifact(out/'plan.json',exact_decimal=True)
     require(isinstance(plan,dict),'plan must be a JSON object')
     svg=ET.parse(out/'figure.svg').getroot()
     # This auditor accepts only the plotter's flat SVG, not externally styled variants.

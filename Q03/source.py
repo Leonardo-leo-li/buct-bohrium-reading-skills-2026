@@ -123,14 +123,16 @@ def read_data(db,plan,plan_options):
         raise ValueError('supply all expected groups as an ordered list of strings')
     if 'missing' in plan and (not isinstance(plan['missing'],list) or not all(isinstance(x,str) for x in plan['missing'])):
         raise ValueError('use a list of string missing codes')
-    if not all(type(plan[t]) in (float,int) and (type(plan[t]) is int or math.isfinite(plan[t])) for t in ['min','max'] if t in plan):
+    if not all(type(plan[t]) in (float,int,Decimal) and (type(plan[t]) is int or math.isfinite(plan[t])) for t in ['min','max'] if t in plan):
         raise ValueError('invalid limit')
     if plan.get('min',-math.inf)>plan.get('max',math.inf): raise ValueError('reversed limits')
     if not isinstance(plan.get('unit'),str) or not plan['unit'] or plan['unit'].strip()!=plan['unit']:
         raise ValueError('specify one exact verified unit without surrounding whitespace, or dimensionless')
     missing_text=frozenset(plan.get('missing',['']))
     missing_int,missing_real=numeric_missing(missing_text)
-    binary_limits={k:Fraction(plan[k]) for k in ('min','max') if k in plan}
+    # Decimal JSON endpoints stay exact for TEXT/INTEGER; REAL uses binary64.
+    binary_limits={k:Fraction(float(plan[k]) if type(plan[k]) is Decimal else plan[k])
+                   for k in ('min','max') if k in plan}
     decimal_limits={k:Fraction(str(plan[k])) for k in binary_limits}
     lookup=plan.get('lookup')
     dimension={}
@@ -251,20 +253,22 @@ def bounded_json_float(token):
     value=float(token)
     if not math.isfinite(value) or (value==0 and Decimal(token)!=0):
         raise ValueError('rescale: JSON number is outside binary64 range')
-    return value
+    return Decimal(token) if value else Decimal(0)
 
 
-def read_json(path, encoding='utf-8-sig'):
-    return json.loads(path.read_text(encoding=encoding),
-                      object_pairs_hook=unique_pairs, parse_constant=reject_constant,
-                      parse_float=bounded_json_float)
+def read_json(path, encoding='utf-8-sig', with_source=False):
+    # Save the text we parsed; serializing float endpoints loses decimal digits.
+    raw=path.read_text(encoding=encoding)
+    obj=json.loads(raw,object_pairs_hook=unique_pairs,parse_constant=reject_constant,
+                   parse_float=bounded_json_float)
+    return (obj,raw) if with_source else obj
 
 
-def read_plan(path):
-    plan=read_json(path)
+def read_plan(path,with_source=False):
+    plan,raw=read_json(path,with_source=True)
     if not isinstance(plan,dict):
         raise ValueError('plan must be a JSON object')
-    return plan
+    return (plan,raw) if with_source else plan
 
 
 def main(solve,options=()):
@@ -274,7 +278,7 @@ def main(solve,options=()):
         return
     if len(sys.argv)!=4: raise SystemExit('usage: python run.py data.sqlite [plan.json NEW_DIR]')
     path,planfile,out=map(Path,sys.argv[1:])
-    plan=read_plan(planfile)
+    plan,raw_plan=read_plan(planfile,with_source=True)
     if out.exists(): raise FileExistsError('choose a fresh run directory')
     wal=Path(str(path)+'-wal')
     if wal.exists() and wal.stat().st_size: raise ValueError('use a consistent SQLite snapshot, active WAL')
@@ -283,7 +287,7 @@ def main(solve,options=()):
         meta,audit,units=read_data(db,plan,options)
     if digest!=sha(path) or (wal.exists() and wal.stat().st_size): raise ValueError('source changed during read')
     out.mkdir(parents=True)
-    dump(out/'plan.json',plan)
+    (out/'plan.json').write_text(raw_plan,encoding='utf-8')
     dump(out/'audit.json',audit)
     dump(out/'units.json',units)
     dump(out/'source.json',dict(meta,db_sha256=digest))
