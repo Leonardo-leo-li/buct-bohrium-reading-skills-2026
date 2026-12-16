@@ -115,12 +115,14 @@ def read_data(db,plan,plan_options):
         raise ValueError('supply all expected groups as an ordered list of strings')
     if 'missing' in plan and (not isinstance(plan['missing'],list) or not all(isinstance(x,str) for x in plan['missing'])):
         raise ValueError('use a list of string missing codes')
-    if not all(type(plan[t]) in (float,int) and (type(plan[t]) is int or math.isfinite(plan[t])) for t in ['min','max'] if t in plan):
+    if not all(type(plan[t]) in (float,int,Decimal) and (type(plan[t]) is int or math.isfinite(plan[t])) for t in ['min','max'] if t in plan):
         raise ValueError('invalid limit')
     if plan.get('min',-math.inf)>plan.get('max',math.inf): raise ValueError('reversed limits')
     missing_text=frozenset(plan.get('missing',['']))
     missing_int,missing_real=numeric_missing(missing_text)
-    binary_limits={k:Fraction(plan[k]) for k in ('min','max') if k in plan}
+    # Decimal tokens compare exactly to TEXT/INTEGER; only REAL needs rounding.
+    binary_limits={k:Fraction(float(plan[k]) if isinstance(plan[k],Decimal) else plan[k])
+                   for k in ('min','max') if k in plan}
     decimal_limits={k:Fraction(str(plan[k])) for k in binary_limits}
     if not plan['unit'].strip(): raise ValueError('specify a verified unit, or dimensionless')
     lookup=plan.get('lookup')
@@ -217,8 +219,16 @@ def read_json(path, encoding='utf-8-sig'):
                       parse_float=bounded_json_float)
 
 
-def read_plan(path):
-    plan=read_json(path)
+def plan_decimal(token):
+    bounded_json_float(token)  # retain overflow/underflow rejection
+    d=text_decimal(token)
+    return d if d else Decimal(0)  # avoid expanding zero with a huge exponent
+
+
+def read_plan(path,raw=None):
+    if raw is None: raw=path.read_bytes()
+    plan=json.loads(raw.decode('utf-8-sig'),object_pairs_hook=unique_pairs,
+                    parse_constant=reject_constant,parse_float=plan_decimal)
     if not isinstance(plan,dict):
         raise ValueError('plan must be a JSON object')
     return plan
@@ -231,7 +241,8 @@ def main(solve,options=()):
         return
     if len(sys.argv)!=4: raise SystemExit('usage: python run.py data.sqlite [plan.json NEW_DIR]')
     path,planfile,out=map(Path,sys.argv[1:])
-    plan=read_plan(planfile)
+    raw_plan=planfile.read_bytes()
+    plan=read_plan(planfile,raw_plan)
     if out.exists(): raise FileExistsError('choose a fresh run directory')
     wal=Path(str(path)+'-wal')
     if wal.exists() and wal.stat().st_size: raise ValueError('use a consistent SQLite snapshot, active WAL')
@@ -240,7 +251,7 @@ def main(solve,options=()):
         meta,audit,units=read_data(db,plan,options)
     if digest!=sha(path) or (wal.exists() and wal.stat().st_size): raise ValueError('source changed during read')
     out.mkdir(parents=True)
-    dump(out/'plan.json',plan)
+    (out/'plan.json').write_bytes(raw_plan)
     dump(out/'audit.json',audit)
     dump(out/'units.json',units)
     dump(out/'source.json',dict(meta,db_sha256=digest))

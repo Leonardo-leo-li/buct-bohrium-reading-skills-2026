@@ -26,6 +26,8 @@ def log_tail(t,df):
     if t==0:
         return 0.
     if df==1:
+        if abs(t)<=1:
+            return math.log1p(-(2/math.pi)*math.atan(abs(t)))
         return math.log(2/math.pi)+math.log(math.atan2(1,abs(t)))
     # Log of x=df/(df+t*t), avoiding overflow and x underflow.
     q=2*math.log(abs(t))-math.log(df)
@@ -34,13 +36,14 @@ def log_tail(t,df):
     else:
         log_x=-math.log1p(math.exp(q))
     x=math.exp(log_x)
-    if x==1:return 0.
+    # Evaluate the small ratio t²/(df+t²) directly; 1-x may round to zero.
+    log_y=q+log_x if q<0 else -math.log1p(math.exp(-q))
     a,b=df/2,.5
     log_norm=math.lgamma(a+b)-math.lgamma(a)-math.lgamma(b)
-    log_s=log_norm+a*log_x+b*math.log1p(-x)
+    log_s=log_norm+a*log_x+b*log_y
     if x<(a+1)/(a+b+2):
         return log_s+math.log(beta_fraction(a,b,x))-math.log(a)
-    complement=math.exp(log_s)*beta_fraction(b,a,1-x)/b
+    complement=math.exp(log_s)*beta_fraction(b,a,math.exp(log_y))/b
     if not 0<=complement<1:
         raise ArithmeticError('t-tail complement out of bounds')
     return math.log1p(-complement)
@@ -191,7 +194,7 @@ def solve(out,p,meta,units):
     if r['unpaired_ids']: text.append(f"仅分析完整配对，未配对样本 {len(r['unpaired_ids'])} 个。需评估缺失引入的选择偏倚。")
     if r['status']=='computed':
         interval=r['ci95']
-        p_label=(f"{r['p_two_sided']:.6g}" if r['p_two_sided'] is not None else
+        p_label=(str(r['p_two_sided']) if r['p_two_sided'] is not None else
                  f"低于浮点直接表达范围（log10 p = {r['log10_p']:.6g}）")
         effect=f"{r['delta']:.6g}"
         if interval:
