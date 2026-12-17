@@ -186,7 +186,10 @@ def classify(records, p):
                 del fields[p["value"]]
             del fields[p["unit"]]
             return (fields, rec["state"], rec["value"], rec["limit"], rec["operator"], rec["unit"])
-        identical = all(r["route"] == "keep" and signature(r) == signature(group[0]) for r in group)
+        eligible = [r for r in group if r["route"] == "keep"]
+        has_ineligible = len(eligible) != len(group)
+        has_conflict = any(signature(r) != signature(eligible[0]) for r in eligible[1:])
+        identical = not has_ineligible and not has_conflict
         for r in group:
             r["group_first"] = group[0]["start"]
             r["group_size"] = len(group)
@@ -197,7 +200,12 @@ def classify(records, p):
         else:
             for r in group:
                 r.update(route="quarantine")
-                r["reasons"].append("merge_not_authorized" if identical else "key_conflict")
+                if identical:
+                    r["reasons"].append("merge_not_authorized")
+                if has_conflict:
+                    r["reasons"].append("key_conflict")
+                if has_ineligible:
+                    r["reasons"].append("group_has_ineligible_member")
 
 
 def digest(path):
@@ -260,7 +268,7 @@ def run(source, profile, destination):
             count["actions"].update(x["actions"][col])
         v = summaries.setdefault(x["normalized"][p["metric"]],Counter(
             input_rows=0,missing_codes=0,censored_codes=0,invalid_codes=0,quality_rejected=0,
-            range_violations=0,duplicate_groups=0,conflict_groups=0,scaled_rows=0))
+            range_violations=0,duplicate_groups=0,conflict_groups=0,ineligible_member_groups=0,scaled_rows=0))
         v["input_rows"] += 1
         for label in ("missing","invalid","censored"):
             v[label+"_codes"] += x.get("marker")==label
@@ -268,6 +276,7 @@ def run(source, profile, destination):
         v["range_violations"] += "out_of_bounds" in x["reasons"]
         v["duplicate_groups"] += x.get("group_first")==x["start"]
         v["conflict_groups"] += x.get("group_first")==x["start"] and "key_conflict" in x["reasons"]
+        v["ineligible_member_groups"] += x.get("group_first")==x["start"] and "group_has_ineligible_member" in x["reasons"]
         v["scaled_rows"] += x["factor"] not in (None,"1") and (x["value"] is not None or x["limit"] is not None)
     report.update(fields=fields,quality_by_metric=summaries)
     destination.mkdir(parents=True, exist_ok=False)
