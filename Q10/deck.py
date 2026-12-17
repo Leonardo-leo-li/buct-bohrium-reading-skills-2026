@@ -11,7 +11,12 @@ def sha(b): return hashlib.sha256(b).hexdigest()
 def clean(s): return " ".join(unicodedata.normalize("NFC",s).split())
 def lines(node):
     return [clean("".join(t.text or "" for t in p.iter(A+"t"))) for p in node.iter(A+"p")]
-def load(path): return json.loads(Path(path).read_text("utf-8-sig"))
+def load(path):
+    def unique(pairs):
+        d=dict(pairs)
+        if len(d)!=len(pairs):raise ValueError("duplicate mapping key")
+        return d
+    return json.loads(Path(path).read_text("utf-8-sig"),object_pairs_hook=unique)
 def need(cond,msg):
     if not cond: raise ValueError(msg)
 def run(fn):
