@@ -1,12 +1,19 @@
 """Horizontal dot plot with collision lanes, direct labels and back-references."""
 import math, statistics as st
 from xml.etree import ElementTree as ET
-from source import dump
+from source import dump, sample_sd
+from inverse_audit import text_span
 from unicodedata import east_asian_width
 
 
 def width(s):
     return sum(1 if east_asian_width(c) in ('Na','H','N') else 2 for c in s)
+
+
+def fit(text,available,preferred,minimum=15):
+    for size in range(preferred,minimum-1,-1):
+        if text_span(text,size)<=available: return size
+    raise ValueError('use a concise verified label, unit or wider layout; never clip')
 
 
 def compact_ticks(lo,hi,left,right,transform,xpos,allow_offset):
@@ -54,15 +61,38 @@ def compact_ticks(lo,hi,left,right,transform,xpos,allow_offset):
     raise ValueError('adapt labels or unit to target width; only allow_offset on permitted narrow linear axes')
 
 
+def choose_marks(plan,compact,groups,units,xpos,offset):
+    """Largest permitted dots fitting an explicit single-column height budget."""
+    if 'max_height_mm' not in plan: return 4.5,11,12
+    from decimal import Decimal
+    limit=plan['max_height_mm']
+    if not compact or type(limit) not in (Decimal,int) or not 0<limit<=1000:
+        raise ValueError('max_height_mm requires single85 and a positive number up to 1000 mm')
+    tracks=[sorted(xpos(u['value']) for u in units if u['group']==g) for g in groups]
+    for radius,dx,dy in ((4.5,11,12),(3,8,8),(2,5.5,6),(1.5,4,4)):
+        h=171+(25 if offset else 0)
+        for points in tracks:
+            # Greedy lanes need exactly the peak occupancy over windows of width dx.
+            k=peak=0
+            for j,x in enumerate(points):
+                while x-points[k]>=dx: k+=1
+                peak=max(peak,j-k+1)
+            h+=60+max(12,peak*dy)
+        if Decimal(f'{85*h/432:.6f}')<=limit: return radius,dx,dy
+    raise ValueError('height limit: facet or use disclosed density; never drop points or shrink labels')
+
+
 def chart(out,p,units):
+    from inverse_audit import distinct_groups
     group_names=p['groups']
+    distinct_groups(group_names)
     transform=p.get('scale','linear')
     if transform not in ('linear','log10'): raise ValueError('scale must be linear or log10')
     if transform=='log10' and min(u['value'] for u in units)<=0:
         raise ValueError('nonpositive datum on a log axis')
     xform=math.log10 if transform=='log10' else float
     marks=[]
-    left=max(170,30+max(width(g) for g in group_names)*10)
+    left=max(170,30+max(width(g) for g in group_names)*10,32+max(text_span(g,17) for g in group_names))
     right=left+790
     layout=p.get('layout','wide')
     if layout not in ('wide','single85') or type(p.get('allow_offset',False)) is not bool:
@@ -71,6 +101,8 @@ def chart(out,p,units):
     if compact:
         left=max(94,26+max(width(g) for g in group_names)*10)
         if left>164: raise ValueError('use a concise verified group label or a wider layout')
+        left=max(left,20+max(text_span(g,17) for g in group_names))
+        if left>198: raise ValueError('use a concise verified group label or a wider layout')
         right=372
     groups=[]
     vals=[]
@@ -78,7 +110,7 @@ def chart(out,p,units):
         us=[u for u in units if u['group']==g]
         xs=[u['value'] for u in us]
         mu=st.mean(xs)
-        sd=st.stdev(xs) if len(xs)>1 else None
+        sd=sample_sd(xs) if len(xs)>1 else None
         # On a log axis use the observed range, never clip a nonpositive SD endpoint.
         segment=(min(xs),max(xs)) if transform=='log10' else ((mu-sd,mu+sd) if sd is not None else None)
         groups.append(dict(group=g,n=len(xs),mean=mu,sd=sd,segment=segment))
@@ -102,12 +134,16 @@ def chart(out,p,units):
     ET.SubElement(svg,'title').text=title
     if compact:
         if width(measure)>29: raise ValueError('use a shorter verified label or a wider layout')
-        label(14,25,title,19,font_weight='bold',id='audit-title')
+        label(14,25,title,fit(title,408,19),font_weight='bold',id='audit-title')
         label(14,52,'圆点：分析单位　菱形：算术均值',16,id='audit-symbols')
         label(14,75,'线段：'+definition,15,id='audit-spread')
     else:
-        label(22,35,title,21,font_weight='bold',id='audit-title')
-        label(22,64,'圆点代表一个分析单位，菱形代表算术均值。横线代表'+definition+'。',15)
+        label(22,35,title,fit(title,right+36,21),font_weight='bold',id='audit-title')
+        label(22,64,'圆点代表一个分析单位，菱形代表算术均值。横线代表'+definition+'。',15,id='audit-spread')
+    offset=''
+    if compact:
+        ticks,labels,offset=compact_ticks(lo,hi,left,right,transform,xpos,p.get('allow_offset',False))
+    radius,dx,dy=choose_marks(p,compact,group_names,units,xpos,offset)
     y=89
     summary_baselines=[]
     for i,r in enumerate(groups):
@@ -116,15 +152,15 @@ def chart(out,p,units):
         lanes=[]
         for u in us:
             x=xpos(u['value'])
-            j=next((j for j,v in enumerate(lanes) if x-v>=11),len(lanes))
+            j=next((j for j,v in enumerate(lanes) if x-v>=dx),len(lanes))
             if j==len(lanes): lanes.append(x)
             else: lanes[j]=x
-            cy=y+14+j*12
+            cy=y+14+j*dy
             id_='point-'+str(len(marks)+1)
-            point=add('circle',id=id_,cx=x,cy=cy,r=4.5,fill='#1a6397')
+            point=add('circle',id=id_,cx=x,cy=cy,r=radius,fill='#1a6397')
             ET.SubElement(point,'title').text=g+' / '+u['sample']+' / '+str(u['value'])
             marks.append(dict(id=id_,x=x,y=cy,**u))
-        base=y+12*len(lanes)+26
+        base=y+max(12,dy*len(lanes))+26
         summary_baselines.append(base)
         label(12 if compact else 22,y+19,g,17,font_weight='bold',id=f'audit-group-{i}')
         label(12 if compact else 22,y+41,'n = '+str(r['n']),16 if compact else 14,'#406078',id=f'audit-n-{i}')
@@ -138,10 +174,7 @@ def chart(out,p,units):
         line(22,y,right,y)
         y+=14
     line(left,y,right,y,'#193753',1.5,id='audit-axis')
-    offset=''
-    if compact:
-        ticks,labels,offset=compact_ticks(lo,hi,left,right,transform,xpos,p.get('allow_offset',False))
-    else:
+    if not compact:
         ticks=[lo+(hi-lo)*k/5 for k in range(6)]
         if transform=='log10':
             try:
@@ -161,12 +194,13 @@ def chart(out,p,units):
         x=left+(right-left)*k/(len(labels)-1)
         line(x,y,x,y+6,'#193753',id=f'audit-tick-{k}')
         label(x,y+26,t,16 if compact else 14,anchor='middle',id=f'audit-label-{k}')
-    label(216 if compact else (left+right)/2,y+59,measure+(' · log₁₀' if transform=='log10' else ' · 线性轴'),16,anchor='middle',id='audit-measure')
+    axis_text=measure+(' · log₁₀' if transform=='log10' else ' · 线性轴')
+    label(216 if compact else (left+right)/2,y+59,axis_text,fit(axis_text,404 if compact else 922,16),anchor='middle',id='audit-measure')
     offset_note=''
     if offset:
         offset_note='原值 = '+offset+' + 刻度值（'+p['unit']+'）'
         if width(offset_note)>47: raise ValueError('offset note too long for target width')
-        label(216,y+84,offset_note,16,anchor='middle',font_weight='bold',id='audit-offset')
+        label(216,y+84,offset_note,fit(offset_note,404,16),anchor='middle',font_weight='bold',id='audit-offset')
     w,h=(432 if compact else right+80),y+82+(25 if offset else 0)
     svg.attrib.update(width='85mm' if compact else str(w),height=f'{85*h/w:.6f}mm' if compact else str(h),viewBox=f'0 0 {w} {h}')
     ET.ElementTree(svg).write(out/'figure.svg',encoding='utf-8',xml_declaration=True)
@@ -214,7 +248,7 @@ def chart(out,p,units):
     if len(points)!=len(units): raise ValueError('lost points')
     dump(out/'marks.json',dict(marks=marks,scale=transform,transformed_limits=[lo,hi],pixel_limits=[left,right],ticks=ticks,tick_labels=labels,measure=measure,layout=layout,tick_offset=offset))
     dump(out/'summary.json',groups)
-    caption=f'{measure}。{transform} 轴。每个圆点表示一个组内样本，同横坐标点垂直错开。菱形为算术均值，线段为{definition}。不表示置信区间。'
+    caption=f'{measure}。{transform} 轴。每个圆点表示一个组内样本，圆点纵向仅为避让，不表示数值。菱形为算术均值，线段为{definition}。不表示置信区间。'
     if offset: caption+=offset_note+'。'
     (out/'caption.txt').write_text(caption+'\n',encoding='utf8')
     return groups,caption
