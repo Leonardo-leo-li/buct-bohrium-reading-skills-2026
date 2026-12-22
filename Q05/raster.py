@@ -53,7 +53,7 @@ def components(mask):
         rec[0]=min(x,rec[0]);rec[1]=min(y,rec[1])
         rec[2]=max(r,rec[2]);rec[3]=max(y+1,rec[3]);rec[4]+=r-x
     return sorted(groups.values())
-def check(plan,candidate,base=None):
+def check(plan,candidate,base=None,observe=False):
     paths=[plan,candidate]+([base] if base else [])
     before=[digest(p) for p in paths]
     cfg=json.loads(plan.read_text(encoding="utf-8-sig"),object_pairs_hook=unique)
@@ -102,6 +102,9 @@ def check(plan,candidate,base=None):
             marks.append(dict(role=role,zone=tag,box=[x,y,r,d],area=n,
                               fill=round(n/((r-x)*(d-y)),4)))
         noise[role]=tiny
+    if observe:
+        need(not issues,'ambiguous reference marks')
+        return dict(status='OBSERVED_ONLY',roles=marks)
     for key in sorted(set(expected)|set(observed)):
         if expected[key]!=observed[key]:issues.append(['count',*key,expected[key],observed[key]])
     protected=None
@@ -132,6 +135,9 @@ def check(plan,candidate,base=None):
                 roles=marks,ignored_small_pixels=noise,protected=protected,issues=issues,
                 still_check='Confirm shapes, arrows, labels, colour accuracy, styles and source identity manually.')
 if __name__=='__main__':
+    if sys.argv[1:2]==['--observe']:
+        print(json.dumps(check(*map(Path,sys.argv[2:]),observe=True)))
+        sys.exit(0)
     if len(sys.argv) not in (3,4):raise SystemExit('python raster.py PLAN CANDIDATE.png [ORIGINAL.png]')
     report=check(*map(Path,sys.argv[1:]))
     print(json.dumps(report,ensure_ascii=False,indent=2))
