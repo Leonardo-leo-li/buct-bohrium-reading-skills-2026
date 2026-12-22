@@ -191,6 +191,9 @@ def choose(plan):
 def design(planfile,srcfile,template):
     plan=load(planfile)
     refs=sources(srcfile)
+    return assemble(plan,refs,planfile,srcfile,template)
+
+def assemble(plan,refs,planfile,srcfile,template):
     template_info=get_slots(template)
     need(template_info['sha256']==plan['template_sha256'],'wrong template version')
     chosen,omitted,seconds=choose(plan)
@@ -247,6 +250,7 @@ def cli():
         need(op=='check','inspect TEMPLATE | plan PLAN SOURCES TEMPLATE | build PLAN SOURCES TEMPLATE NEW_DIR | check PLAN SOURCES TEMPLATE DIR [PDF]')
     audit=verify(talk,t,r.parent,out,files[4] if len(files)>4 else None)
     print(json.dumps(audit,ensure_ascii=False))
+    if audit.get('review_pages'):sys.exit(2)
 if __name__=='__main__':
     try:cli()
     except Exception as exc:

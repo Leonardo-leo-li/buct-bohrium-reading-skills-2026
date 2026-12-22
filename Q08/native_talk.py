@@ -1,5 +1,6 @@
 """Build a compact, editable presentation on real template slots. No Office execution."""
 from pathlib import Path
+from decimal import Decimal
 from zipfile import ZipFile, ZIP_DEFLATED
 from io import BytesIO
 import posixpath as pp, json, re, unicodedata, math, sys
@@ -117,6 +118,17 @@ def chart(e,s,font):
     sheet.column_dimensions['B'].width=48
     out=BytesIO()
     wb.save(out)
+    # Excel and chart caches must store the identical decimal, even if
+    # openpyxl chose a longer spelling of the same binary float.
+    part='xl/worksheets/sheet1.xml'
+    edited=BytesIO()
+    with ZipFile(out) as src, ZipFile(edited,'w',ZIP_DEFLATED) as dst:
+        sheetxml=xml(src.read(part))
+        for i,(_,v,_) in enumerate(values,2):
+            sheetxml.find('.//{*}c[@r="B%d"]/{*}v'%i).text=str(v)
+        for f in src.namelist():
+            dst.writestr(f,save(sheetxml) if f==part else src.read(f))
+    out=edited
     root=start('c:chartSpace')
     add(root,'c:lang',val='en-US')
     ch=add(root,'c:chart')
@@ -176,6 +188,14 @@ def chart(e,s,font):
     add(add(root,'c:externalData',**{'r:id':'rId1'}),'c:autoUpdate',val=0)
     return save(root),out.getvalue()
 
+def panel_bytes(path,rec):
+    import fitz
+    with fitz.open(path) as paper:
+        box=fitz.Rect(rec['pdf_box'])
+        page=paper[rec['page']-1]
+        need(not page.rotation and page.rect.contains(box) and box.width*box.height<2500000,'review image clipping manually')
+        return page.get_pixmap(clip=box,matrix=fitz.Matrix(3,3),annots=False).tobytes('png')
+
 def artwork(tree,s,i,package,ct,rels,folder,font):
     e=s['exhibit']
     box=s['geometry']['exhibit']
@@ -185,7 +205,8 @@ def artwork(tree,s,i,package,ct,rels,folder,font):
     if typ=='image':
         from PIL import Image
         path=local(folder,e['asset'])
-        img=path.read_bytes()
+        rec=s['sources'][e['source']]
+        img=panel_bytes(path,rec) if 'pdf_box' in rec else path.read_bytes()
         with Image.open(BytesIO(img)) as im:
             need(im.format in ('PNG','JPEG'),'lossless PNG or JPEG required')
             ext='png' if im.format=='PNG' else 'jpeg'
@@ -345,6 +366,7 @@ def verify(talk,template,folder,out,pdf=None):
     need(json.loads(json.dumps(talk,ensure_ascii=False))==load(out/'map.json'),'source mapping or registered plan changed')
     rows=[]
     pdfstatus=[]
+    panels={}
     with Deck(path) as d, Deck(template) as t:
         need(d.size==t.size and len(d.pages)==len(talk['slides']),'wrong canvas or page count')
         for i,(p,s) in enumerate(zip(d.pages,talk['slides']),1):
@@ -389,7 +411,13 @@ def verify(talk,template,folder,out,pdf=None):
                     need(cx.xpath('.//c:f/text()',namespaces=ns)==['Evidence!$B$1','Evidence!$A$2:$A$'+str(n+1),'Evidence!$B$2:$B$'+str(n+1)],'wrong chart formulas')
                     need(cx.xpath('.//c:title//a:t/text()',namespaces=ns)==[head],'chart title')
                     need(labels==[x[0] for x in e['values']] and vals==[x[1] for x in e['values']],'cached chart mismatch')
-                    book=load_workbook(BytesIO(d.z.read(d.target(chart,'package'))),read_only=True)
+                    data=d.z.read(d.target(chart,'package'))
+                    with ZipFile(BytesIO(data)) as content:
+                        cells=xml(content.read('xl/worksheets/sheet1.xml'))
+                        stored=[Decimal(cells.find('.//{*}c[@r="B%d"]/{*}v'%i).text) for i in range(2,n+2)]
+                    plotted=list(map(Decimal,cx.xpath('.//c:val//c:pt/c:v/text()',namespaces=ns)))
+                    need(stored==plotted==[Decimal(str(v)) for v in vals],'decimal mismatch in workbook/cache')
+                    book=load_workbook(BytesIO(data),read_only=True)
                     try:
                         sheet=book['Evidence']
                         needed=[('Category',head)]+list(zip(labels,vals))+[(None,None),('Source',s['citation'])]
@@ -406,6 +434,9 @@ def verify(talk,template,folder,out,pdf=None):
                 off,ext=tr.find('a:off',ns),tr.find('a:ext',ns)
                 dx,dy=int(off.get('x')),int(off.get('y'))
                 w,h=int(ext.get('cx')),int(ext.get('cy'))
+                if typ=='image' and pdf:
+                    from visible import inspect
+                    panels[i]=inspect(i,d.z.read(target),(dx,dy,w,h),d.size,pdf)
                 need(dx>=x and dy>=y and dx+w<=r and dy+h<=b and w>0 and h>0,'exhibit outside target')
             nm=d.target(d.target(p,'notesSlide'),'notesMaster')
             need(d.target(nm,'theme')!=chain[-1],'notes and slide master cannot share theme part')
@@ -430,13 +461,26 @@ def verify(talk,template,folder,out,pdf=None):
                 for role,parts in expected.items():
                     x,y,r,b=geo[role]
                     sx,sy=page.width/d.size[0],page.height/d.size[1]
+                    if role=='exhibit' and rec['kind']=='table':
+                        mat=talk['slides'][rec['page']-1]['exhibit']['values']
+                        cell_h=min((b-y)/len(mat),54*12700)
+                        cell_w=(r-x)/len(mat[0])
+                        top=(b+y-len(mat)*cell_h)/2
+                        for ii,line in enumerate(mat):
+                            for jj,val in enumerate(line):
+                                px,py=x+cell_w*jj,top+cell_h*ii
+                                cell=page.crop((px*sx,py*sy,(px+cell_w)*sx,(py+cell_h)*sy),strict=False)
+                                if norm(val)!=norm(cell.extract_text(x_tolerance=2,y_tolerance=2) or ''):
+                                    missing.append(f'row {ii+1} col {jj+1}: {val}')
+                        continue
                     area=page.crop((x*sx,y*sy,r*sx,b*sy),strict=False)
                     text=norm(area.extract_text(x_tolerance=2,y_tolerance=2) or '')
                     missing.extend(v for v in parts if norm(v) not in text)
                 rec['missing_pdf_text']=missing
                 rec['pdf_image_count']=len(page.images)
+                if rec['page'] in panels:rec['panel_check']=panels[rec['page']]
                 rec['fonts']=sorted({ch['fontname'].split('+')[-1] for ch in page.chars})
                 rec['pdf_image_missing']=rec['kind']=='image' and not page.images
         info.update(pdf_sha256=digest(pdf),pdf_text_checked=True,
-                    review_pages=[v['page'] for v in rows if v['missing_pdf_text'] or v['pdf_image_missing'] or v['rehearse']])
+                    review_pages=[v['page'] for v in rows if v['missing_pdf_text'] or v['pdf_image_missing'] or v.get('panel_check',{}).get('issues') or v['rehearse']])
     return info
