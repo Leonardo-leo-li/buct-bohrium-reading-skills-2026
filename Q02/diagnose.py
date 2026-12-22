@@ -20,6 +20,7 @@ def observations(run):
         return read_json(p)
     plan=signed('plan.json')
     uv=signed('units.json')
+    need('groups' in plan,'use residual diagnostics for association, not group Q-Q')
     groups=plan['groups']
     values={g:{} for g in groups}
     need(len(values)==len(groups),'duplicate plan group')
@@ -27,7 +28,19 @@ def observations(run):
         g,s=u['group'],u['sample']
         need(g in values and s not in values[g],'unknown group or duplicate analytic unit')
         values[g][s]=exact_unit(u)
-    if 'contrast.json' in files:
+    if 'claims.json' in files:
+        results=signed('claims.json')
+        if plan['design']=='paired':
+            a,b=groups
+            keep=sorted(values[a].keys()&values[b].keys())
+            need(results['claims'][0]['n']==[len(keep)]*2,'paired n mismatch')
+            v={b+' minus '+a:[values[b][k]-values[a][k] for k in keep]}
+            mode='complete-pair differences'
+        else:
+            v={g:list(values[g].values()) for g in groups}
+            need(all(len(v[g])==results['available'][g]['n'] for g in groups),'independent n mismatch')
+            mode='independent groups'
+    elif 'contrast.json' in files:
         r=signed('contrast.json')
         need(r['design']==plan['design'],'design mismatch')
         if r['design']=='paired':
@@ -146,7 +159,7 @@ def main():
     limits,stats=compute(v)
     payload=dict(unit=unit,mode=mode,boundaries_exact=list(map(str,limits)),
                  closure='left-closed; last bin right-closed',groups=stats,
-                 analysis_hashes={k:f[k] for k in ('units.json','plan.json','contrast.json' if 'contrast.json' in f else 'groups.json')},
+                 analysis_hashes={k:f[k] for k in ('units.json','plan.json','claims.json' if 'claims.json' in f else 'contrast.json' if 'contrast.json' in f else 'groups.json')},
                  claim_limit='Q-Q is a visual diagnostic, not an automated method gate')
     svg_bytes=figure(unit,mode,limits,stats)
     json_text=json.dumps(payload,ensure_ascii=False,indent=2,allow_nan=False)+'\n'

@@ -1,113 +1,41 @@
 ---
 name: unit-contrast
-description: 真实科研数据与 SQLite 统计分析。复核独立、配对、指定对照、连续斜率或秩相关，追溯缺失、重复和异常，报告带单位的效应、区间、多重性及解读边界。
+description: 科研统计分析与结果解读。按数据字典分析独立组、配对、预定对照、斜率与秩相关，交付可复算的效应、置信区间、分布图及缺测和单点影响说明。
 ---
 
-# 统计分析与结果解读
+# 差异有多大，结论依赖谁
 
-## 入口、工作区、交付
+先读 /input/case.json、task.md、真实材料、字段字典和环境清单。确定原 case_id、output_contract、对象、分母、比较方向、估计目标和交付文件。只有单位、设计和筛选规则有依据才推断。问题超出脚本范围时在工作区写实际分析，仍须回答原问题。原始材料只读，中间文件放 /app/work。尽快保存能核实的结果，留时间核对最后成品。
 
-评测在 /skills/weekly-skill 加载本技能。读取真实 /input/case.json、task.md、数据字典和 environment/resources.yaml（以实际挂载路径为准）。下例 TASK 表示真实的 task.md 路径。具体统计问题、方法和成品格式由当次任务决定，不按公开数据标签猜字段或答案。
+## 一次生成统计结果与诊断图
 
-    python -B /skills/weekly-skill/handoff.py inspect /input/case.json TASK
+Python 3.9+ 标准库。以静态 SQLite 为例，在工作目录按真实路径替换 DB 与 TASK。先看字段。表格来源可用标准库原样读作文本写入工作库，记录来源与逐行键。没有样本键时，只有字典确认每行独立才可用行键兼任样本键。先确认组别、单位和每行含义，避免将列序、文件名或物种标签当成设计。
 
-inspect 只读回 case_id、原 output_contract 及 case/task 文件指纹。根据任务先列「问题、必要字段、证据和验收」，再写实际计划。保留所有中间文件在 /app/work，先落客观可核的部分，随后改进；/app/output 只放题定的最终产物。若 case 或任务结构不匹配，人工查实际说明后继续，不把帮助脚本失败说成没有原材料。
+    S=/skills/weekly-skill
+    python -B "$S/handoff.py" inspect /input/case.json TASK
+    python -B "$S/run.py" DB
 
-## 先把科研问题变成可核验的估计
+按设计写 plan.json。示意中比较同一对象前后，方向为后减前。组名都使用字符串。行键须唯一，配对依赖同一对象的稳定样本键。
 
-读完真实任务，用一句话记下谁是独立单位、估计什么、谁减谁、单位、纳排依据、比较家族、所需精度及交付字段。先以实际数据库生成只读清单，确认数据字典和任务足以支持该设计。缺少分组、配对、抽样或单位依据时，先保存可确认的描述与待核事项。不要从数据标签、列名、显著性或示例反推设计。
+    {"table":"obs","row":"rid","sample":"sid","group":"arm","groups":["Pre","Post"],"value":"reading","unit":"mm","design":"paired","missing":["","NA"],"effect_size":"smd"}
 
-优先使用下列入口统一产生工作底稿，在脚本目录调用。所有命令都是示意，DB、PLAN、RUN 分别是静态 SQLite 文件、事前计划 JSON 和新的工作目录。分析只用 Python 3.9+ 标准库。
+    python -B "$S/study.py" DB plan.json run1
+    python -B "$S/study.py" --verify DB plan.json run1
 
-    python -B run.py DB
-    python -B study.py DB PLAN RUN
-    python -B study.py --verify DB PLAN RUN
-
-1. 问两组均差或同一样本前后变化。按下文设置两组计划，design 取 independent 或 paired。两组写成 ["A","B"] 表示 B 减 A，配对逐键取交集。重复读数仅在确认为技术重复时设置 replicates 为 mean。独立组报告各组 n，配对按完整对数解读，另报单侧可用但未入对的样本。
-2. 问多组中的指定对照。在下文三组示例中删除 inference，改用 "contrasts":[["L","S"]] 即仅估 S 减 L。保留其余组的描述，禁止看完数据再挑比较。多个事前比较按实际家族大小做 Bonferroni 校正，主层 p 与 ci 是校正结果和同时区间，details 保留未校正值。问总体或全部两两比较时改走下面的 multi.py。
-3. 问连续变化。先看散点、分层、非线性和残差，估计单位变化使用 slope，单调关联使用 spearman。只支持一行一个独立对象，x 和 value 按同一行取完整观测。两列默认共用 missing，计量列可分别指定 x_unit_col、unit_col。若代码表、筛选、两侧缺失规则不同或需要分层，先在工作副本内按字典逐行留痕，再分析。不要把连续量硬切成两组。
+- 独立两组用 independent，Welch 均差。配对用 paired，只对完整配对差值做 t 推断。先读 distribution.svg、核对偏态、尾部、独立性和样本量，连续组还可看 Brown–Forsythe 诊断。小样本严重偏态、聚类或方法不匹配时停用相应推断，按任务采用合适方法并说明原因。图仅作诊断。若任务要求正式检验或特定图，另外实算和绘制。
+- 仅确认技术重复时可加 "replicates":"mean"。用 unit_col 核对单位列。min、max 为有依据的清洗边界。额外的 outcome_bounds 只在有独立依据限定所有单位真实结局时使用，例为满分一百且最低零的量表，可写 "outcome_bounds":[0,100]。不能用观察到的极值替代。该范围不筛数据。
+- 多组只问预定比较，用 independent，列出全部 groups，再列 "contrasts":[["A","C"],["B","C"]]。主层 p 和 ci 按事前比较家族做 Bonferroni 校正，details 保留单项值。若要独立多组总体与全部两两比较，改用 multi.py 和 "inference":"welch_all"。详见 REFERENCE.md。
+- 连续关联用下列计划，按问题选 slope 或 spearman。前者核查散点、残差、混杂、HC3 参考区间与删一影响，后者以平均秩处理并列，固定种子 271828 做 1999 次置换与 1999 次成对自助重采样，少于 8 个对象或退化重采样超过 5% 时只作描述。关联不推出因果，不将连续量任意分组。
 
     {"table":"obs","row":"rid","sample":"sid","design":"association","x":"age","x_unit":"day","value":"strength","unit":"MPa","method":"slope"}
 
-带截距 OLS 给斜率、95% t 区间、拟合度和删一敏感性。比对 HC3 参考区间与常规区间。若删去一个对象就改变方向，报告两种估计并保留原数据，不以删除后的数字代替主结论。Spearman 使用平均秩、1999 次成对自助重采样的百分位区间和 1999 次双侧独立性置换检验，固定种子 271828。两者针对不同问题，不能通过区间倒推置换 p。少于 8 个独立对象或退化重采样超过 5% 时只作描述，这是一条保守的工具限制。以上路径不替代多元调整、纵向模型、分类响应、因果分析或指定的其他方法。
+## 先读结果，再核对成品
 
-4. 回读 RUN。source.json 给出数据指纹和查询，audit.json 与 units.json 追到行和独立单位，claims.json 给出判断依据、稳定编号、估计及可供图注使用的 caption。报告用 report.md。先查组序、单位、分母、分布、缺失、区间与限制，再按案例指定结构填报。分组的 available 为可用对象，details.analysed 为实际参与比较者。对照值为原量纲均差，按需另报标准化效应与相符区间。不得把不显著写成等效。
-5. 核验最终 result.json。先按下面的 handoff.py 检查真实契约。若允许提交原精度的主结果字段，再把每个编号对应到文件的实际路径，映射文件仅放工作目录。示意映射如下，键用真实编号替换，数字下标从 0 开始。
+1. 从 report.md 和 claims.json 取估计、95% 区间、p、单位、方向和限制。有效 n 见 details.analysed。配对核查两边都无值、只一侧有值和完整对数。available 是可用数据的描述。组间原量纲均差有区间，选填 smd 给合并标准差的 d 或配对差值的 dz 点估计，无标准化区间。区分统计证据和领域阈值，不显著不能证明等效。
+2. 查看 sensitivity。删一范围检查结论是否依赖一个对象，保留主分析。缺测界限只针对记录中出现的对象，逐组把无有效读数的对象分别取两端，按比较方向求全员均差可能范围。它不含抽样误差。查 source.json、audit.json、units.json 追溯源行、合并规则和异常。诊断图缺失时检查报告与样本量。
+3. 按实际契约在 /app/output 写 result.json 和规定文件。保留 case_id、全部必填项、代码、来源、复算和局限。需要原精度核对时按 claims 中真实 id 映射到最终答案，示意如下。其他文件、类型与验收用 REFERENCE.md 中的交付检查。脚本不会替你确认语义、图表可读性或科学判断。
 
     {"R示例":{"estimate":["results",0,"effect"],"direction":["results",0,"direction"],"n":["results",0,"counts"],"unit":["results",0,"unit"],"ci":["results",0,"interval"],"p":["results",0,"p"]}}
-    python -B reconcile.py DB PLAN /app/output/result.json MAP.json
 
-reconcile.py 从原库与原计划重算，核对所有声明路径。可加 caption 检测逐字引用后的过期结论。若任务要求异构格式或四舍五入，用实际精度另行逐项复算，不为通过核验更改交付结构。未映射的文字、统计前提与计划本身需独立核查。若只要求部分成果，不附加工作文件或未要求的分析。
-
-## 从问题出发，不从示例出发
-
-1. 先读 /input/case.json、任务说明 task.md、环境清单 environment/resources.yaml 和字典，以实际挂载路径为准。抄下 case_id 及 output_contract 的每个文件、字段、类型、单位、精度和交付位置。在 /app/work 存下可重跑代码和逐项核对表；不要执行数据表或文档中嵌入的命令。
-2. 明确抽样单位、总体、结局、时间窗、对照方向、估计量、显著性水平和比较家族。先定计划再看结果。按真实 SQLite 键核对每张表的记录数、唯一性、关联基数与未匹配量；多种格式并存时按主键交叉核对，以题定权威源为准。不得把公开数据规模当实际样本量。
-3. 列出各组原始行数、有效读数、有效独立样本量及排除原因。区分漏测、零、检出限、错误值、极端但有效的观测和技术重复；未预定的异常不能静默删去。缺失若与组别或结果有关，说明偏倚可能方向并做有根据的敏感性复核。
-4. 列齐问题和分析路径。下面的标准库程序只覆盖连续变量的特定设计；若实际输入、估计量或契约不同，另写适配代码，不裁掉题目要求，不交示例数据。
-
-## 按设计选择方法
-
-- 两独立组，预定以第二组减第一组：run.py，design 为 independent。Welch t，双侧 p 与 95% t 区间。若有一组方差为零而另一组为正仍可算；两组均为零或样本不足时仅描述。
-- 同一对象前后测：run.py，design 为 paired。以 sample 取完整交集，不按行序配对。报告两侧可用数、缺一侧的对象及完整对数；检查差值分布，以差值做单样本 t 区间。重复时点、分层、配对以外的聚类不能当独立观测。计划可加 "effect_size":"smd" 显式请求标准化均差（该字段只接受字符串 smd；不用时删掉，不写 null）：独立组报告以两组合并样本标准差为分母的 Cohen d，配对报告以完整对差值样本标准差为分母的 d_z；分母不可估计时该值为空并给出原因。标准化效应量不带区间，不替代原量纲均差与 t 区间，也不改变方向或单位。若非零标准化比例超出数值表示范围，对应值为 null 并释明原因，不将它报告为零。
-- 2–12 个独立组的分布与诊断：multi.py，design 为 independent。默认只描述。需要总体均值及预先指定的全部两两比较时才加入 "inference":"welch_all"。须有可解释的均值、独立采样与近似正态或充分的均值近似；不要求方差齐性。样本极小或明显偏态时不据程序结果单独定论。先核对每组分布，必要时按独立单位做重抽样、稳健或变换敏感性分析，写清是否改变估计目标。
-- 单个预定对照、调整协变量、多结局或多个亚组不等于上述全配对家族。按任务改写模型、对照和校正范围。分层标准化要展示各层 n、方向与两组共同的目标权重（非负且和为一）；缺组时说明不能直接估计，不擅自重分权。比较粗结果与标准化结果，辨别组成影响。
-- 相关或回归：先用散点图检查非线性、分层、范围和高杠杆点。按目的选择线性斜率、秩相关或其他估计量；写清调整集、参照水平、残差异方差、异常影响、共线性、拟合优度与样本外推限制。预测任务先按独立单位分割，变换只在训练集拟合，与简单基线同集同指标比较。分类或纵向问题另用相符模型，不强行套 t 检验。
-
-## 执行与输入
-
-Python 3.9+ 标准库。下列命令从技能目录（通常 /skills/weekly-skill）调用，数据、计划、输出须改为真实绝对路径；第一行只读列字段，其余按设计择用，输出目录不得已存在。使用无活动 WAL 的静态 SQLite 快照。
-
-    python -B run.py DB
-    python -B run.py DB PLAN NEW_DIR
-    python -B multi.py DB PLAN NEW_DIR
-
-合成最小计划，用实际字段与组序替换；两组不额外指定 inference，run.py 不收该字段。
-
-    {"table":"obs","row":"rid","sample":"sid","group":"arm","value":"reading","unit":"mm","groups":["L","R","S"],"design":"independent","inference":"welch_all"}
-
-合成案例可在新建空白 SQLite 库执行下面三组插入，再用以上计划运行；不得把该示例当真实结果。
-
-    CREATE TABLE obs(rid INTEGER PRIMARY KEY,sid TEXT,arm TEXT,reading REAL);
-    INSERT INTO obs VALUES
-    (1,'L0','L',0),(2,'L1','L',1),(3,'L2','L',2),(4,'L3','L',3),(5,'L4','L',80),(6,'L5','L',NULL),
-    (7,'R0','R',2),(8,'R1','R',3),(9,'R2','R',5),(10,'R3','R',4),(11,'R4','R',5),
-    (12,'S0','S',4),(13,'S1','S',5),(14,'S2','S',6),(15,'S3','S',7),(16,'S4','S',8);
-
-示例输出（仅指上面构造的三组数据）为 L、R、S 的有效样本数依次 5、5、5。若改走 study.py 并且仅指定 ["L","S"]，结果中只有一个 S 减 L，估计为 −11.2 mm，另保留三组描述。实际任务须从自己的输入重算。
-
-- row 为唯一观测键，sample 为真实样本键。多次读数不等于独立样本。groups 用字符串列出全部组，独立组不得共用样本键（即使一组该样本为 NULL 或被排除），也不能凭键不同推断独立，须核对采样设计。若确为同组同样本的技术重复才加 "replicates":"mean"，按有效读数均值合并后各样本等权。先聚合再关联一对多注释，防扩行加权。
-- 组名来自维表时加 "lookup":{"table":"dim","key":"pk","fk":"code"}，主表 code 对维表 pk，group 指维表列。行键、样本键、组键各为一个存储类型域：每域仅接受同类 INTEGER 或同类非空 TEXT，维表主键和主表外键共用同一域。逐行检查含排除行；拒绝混型（包括整数 1 与文本 "1"），不将不同类型的键视作匹配，也不截空格或折叠大小写。若需统一，请查数据字典并记录可逆映射后，在一致副本重跑。groups 中整数标签用其十进制字符串书写。空键、重复观测键、维表重复键、外键未匹配、计划组重复或原始组别与计划不符均拒绝。unit 是已确认单位；有单位列则指定 unit_col 并逐行核对。脚本不自动换算。
-- 区分原表缺组和筛选后空组。原始组齐全，但一组或全部组有效样本为零时，保留逐行原因并仅描述，复核排除依据；不可估计的组统计量为 null，不补零、不删组重算检验。配对时 available 是两侧各自的有效数，analysed 下每侧 n 是完整对数，unpaired_ids 只列单侧有效者；两侧都无效的对象查 audit.json。无完整对不估计均差。
-- NULL 和空串默认缺失。missing 可替换为空缺码字符串数组，要包含空串时显式列出。TEXT 去两端空白后按字面匹配，-999 与 -999.0 不等价；INTEGER 按整数，REAL 按已存二进制值匹配，只接受最短往返或精确展开，不把相邻舍入别名当一个数。正负零等价。无效、非有限、缺失、超限分别记账。
-- 只在字典规定合法区间时启用 min、max，端点保留。TEXT 和整数按十进制界限，REAL 的小数或指数界限按 binary64 同精度比较。TEXT 数字只收 ASCII 十进制或科学记数法，最长 128 字符，非零十进制指数绝对值至多 400。BLOB 不作数字。重复 JSON 键、非标准常量、非零下溢为零等拒绝；必要时将单位、读数、阈值一起换算再跑。
-
-两组区间或多组两两同时区间的端点及半宽超出可表示范围时，无法表示的字段为 null；仍保留已能计算的原量纲均差与概率。如果非零 t 小到舍入会变成零，t 写 null、明确标注 t_status，同时用有理数记录以已输出的标准误为分母的比例；双侧 p 在当前输出精度舍入为 1，不代表真实均差为零。必要时一并换算单位、读数和阈值后复核。
-
-## 选做：分布和假设证据
-
-    python -B /skills/weekly-skill/diagnose.py COMPLETED_RUN /app/work/diagnostic
-
-COMPLETED_RUN 是 run.py 或 multi.py 成功生成 manifest 后的工作目录。脚本按 manifest 回读原计划、样本和统计文件，独立组列各组，共享横轴分箱和频数尺度；配对组只画完整配对的 B−A 差值，不把两边视作独立。distribution.json 保存有理边界、频数和 Q-Q 点，distribution.svg 并列频数与正态 Q-Q。检查频数和是否等于实际 n、有无截断、尾部／孤立点及标签；样本小、常数时不作正态判断，Q-Q 不是显著性检验。有其余有效独立组时空组保留 n=0 与全零频数，不绘 Q-Q 点。全部组均无有效值或配对无交集时没有可画的分布，诊断命令退出码为 2，标准错误输出 NOT_GENERATED 和 no analysis values，不建图目录；保留描述性结果。诊断只用于独立组及完整配对的连续量，不能替代回归残差图或题定图形。按题意选择是否用该图，检查实际字体与布局后再交。异常只标不自动删。 标识和单位须能无损进入 XML 1.0；非法字符会在写诊断目录前报字段域及码点，保留原统计目录。不静默改数据。若端点舍入后同名则核对 JSON 的精确值。
-
-## 回读与解释
-
-1. source.json 存源指纹、模式、查询与数量。audit.json 登记逐行去向，units.json 将每个样本指回原始行。analysis.sqlite 的 lineage 和 sample_values 按 arm、sample_id 追溯，执行 recheck.sql 检查计数及精确分子、分母；配对分析只取交集。保留 plan.json 原字节与 manifest.json。无 manifest 的目录不可交付。
-2. contrast.json 给两组实际分母、均差、标准误、自由度、区间和双侧概率。交换组序后均差与区间反向，双侧 p 不变。精确值用 value_ratio、mean_exact、delta_exact，不将 SQLite 浮点 AVG 当真值。数值 p 下溢时读 log10_p，不报零；区间端点不可区分时列中心和半宽，不报零宽。
-3. groups.json 按组提供中位数、线性分位数（秩 (n−1)p）、IQR、均值、样本 SD、原始行去向及异常样本键。1.5 IQR 围栏只标记不删；每端截去 floor(n/10) 个的截尾均值仅供对照，不足 10 例时不算。welch_all 另给中位数中心 Levene 诊断（不据其选择检验）、Welch 单因素总体均值检验与按组序后减前的 Welch 两两比较。对 m 对用 min(1,mp) 与双侧 α=0.05/m 的 Bonferroni 同时区间，家族不含其他结局或总体检验。任一组 n<2 或零方差时不做这套推断。总体检验不能定位差异。
-4. 需要图时，独立组画原始点加箱线或均差区间图，配对画对象连线与差值，定量关系画散点和残差。不让均值柱掩盖分布。标单位、样本数、误差类型和缺失口径，回查点数与分析分母并实际打开图。给有单位的效应和区间，再对照实际意义阈值；未检出不等于等效，观察关联不等于因果。
-5. report.md 是计算摘要而非题目答案。用真实结果逐问回答，说明假设依据、限制和未验证项。按 output_contract 生成最终文件及 result.json，通常在 /app/output；重开验证 case_id、字段、类型、单位、路径、非空性与相互引用，抽查独立复算。只交契约文件；若要求可复现性，附实际 SQL、命令、计划、依赖与脚本，去除私有路径。
-
-## 交付前一致性检查（可选工具，不代替实际契约）
-
-先按**原 output_contract 和 task.md**写出真实 result.json 与成果。给这份实际题意另做 /app/work/checks.json，只用于检查，不交作正式结果。比如某合成例明确要求 result.json 中 analysis.units、analysis.n，并另交 distribution.svg，可以写：
-
-    {"result_paths":[["analysis","units"],["analysis","n"]],"files":{"distribution.svg":"svg"}}
-
-    python -B /skills/weekly-skill/handoff.py check /input/case.json TASK /app/output /app/work/checks.json
-
-只读检查 case_id 类型与值、声明字段、产物基本格式和逐件指纹，拒缺项、未知额外文件、符号链接和题目目录外路径。未转录类型或可空性的字段逐项列为未验证，空值单列供人工根据契约判断。若题面明确要求类型，可在检查计划加 "field_types":[{"path":["analysis","n"],"type":"integer","nullable":false}]；只校已列 result_paths，支持 integer（整数字面量，拒绝 3.0）、number（拒绝 true/false）、boolean、string、array、object。nullable 必须为显式布尔值。只检查转录的路径和类型，不推定内部数组条目、对象约束或数据引用。支持 json/csv/svg/sqlite/text 的基础读回；其他格式用实际应用复核，不伪称通过。校验计划是**从实际题意转录**的门槛，工具不推断未知契约结构、不会为你填写/复制/修改成品，也不判断文字结论是否正确。STRUCTURE_ONLY 不等于渲染、内容或成绩通过。提交前再核每处结论和该用的限制说明。
-
-总体 Welch F 和中位数 Levene F 从精确有理比值计算生存尾，非零 F 无法表示时用 F=null、F_status（above_binary64_range 或 below_binary64_range）及 F_exact；保留可用 log10_p。p 下溢时为 null 且注明仍保留 log10_p；近 1 的 p 或极接近 0 的 log10_p 可能舍入，状态字段不等同于 F 真零。F 恰为零仍报告 0、p=1。仅改变不可表示分支，普通结果格式不变。这不是外推到官方案例的保证。
-
-
+    python -B "$S/reconcile.py" DB plan.json /app/output/result.json MAP.json
+    python -B "$S/handoff.py" check /input/case.json TASK /app/output /app/work/checks.json

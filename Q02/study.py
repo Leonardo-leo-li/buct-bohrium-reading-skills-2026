@@ -8,6 +8,7 @@ from source import (read_plan, read_data, sha, get_db, inventory, project, key,
                     numeric_missing, is_missing, exact_value, dump)
 from run import contrast, describe, exact_unit, log_tail, sqrt_fraction, numeric
 from multi import screen
+from robust import robustness, explain
 
 def critical(df, family=1):
     hi=1.
@@ -255,7 +256,7 @@ def caption(c):
         s.append(f"逐一删去样本，斜率范围 {band(a['range'])}。变动最大的样本为 {a['sample']}，去掉后为 {fmt(a['deleted_slope'])}。")
         if a['sign_reversal'] or a['range'][0]<0<a['range'][1]:
             s.append('斜率方向不稳定。保留全样本结果，核对高影响点的来源。')
-    return ''.join(s)+c.get('caution','')
+    return ''.join(s)+explain(c,fmt,band)+c.get('caution','')
 
 def calculate(dbpath,plan):
     digest=sha(dbpath)
@@ -269,6 +270,7 @@ def calculate(dbpath,plan):
     import hashlib
     plan_id=hashlib.sha256(raw).hexdigest()
     target=p.get('design')
+    extra,notes,track={},[],{}
     summaries={}
     with closing(get_db(dbpath)) as db:
         if target=='association':
@@ -276,8 +278,9 @@ def calculate(dbpath,plan):
             claims=[association(p,units)]
             reason='同一独立单位上的连续观测。按事先指定的目标估计斜率或秩相关，保留原尺度。'
         elif target in ('independent','paired'):
-            meta,audit,units=read_data(db,p,{'design','contrasts','effect_size'})
+            meta,audit,units=read_data(db,p,{'design','contrasts','effect_size','outcome_bounds'})
             claims=differences(p,units)
+            extra,notes,track=robustness(p,audit,units,claims)
             for g in p['groups']:
                 us=[u for u in units if u['group']==g]
                 summaries[g]=screen([exact_unit(u) for u in us],[u['sample'] for u in us])
@@ -295,7 +298,10 @@ def calculate(dbpath,plan):
         c['caption']=caption(c)
     report=['# 统计结果',reason,
             f"原始 {meta['records']} 行。逐行处理计数 {meta['status']}。分析单位键为 {p['sample']}，结局为 {p['value']}，单位 {p['unit']}。"]
+    report.extend(notes)
     for g,d in summaries.items():
+        t=track[g]
+        report.append(f"{g} 记录内有 {t['registered']} 个单位，合并技术重复减少 {t['collapsed']} 条，完全缺测或无效 {len(t['no_value'])} 个单位。")
         report.append(f"{g} 可用 n = {d['n']}，均值 {d['mean']}，标准差 {d['sd']}，中位数 {d['median']}。按四分位距标记 {len(d['flagged_ids'])} 个样本，仅供复核，未删除。")
     if target=='paired':
         z=claims[0]['details']
@@ -305,7 +311,7 @@ def calculate(dbpath,plan):
     if target=='association':
         report.append('按完整行分析。若缺失与结局或自变量相关，估计可能偏倚。相关不证明因果。')
     report.extend(c['caption'] for c in claims)
-    return {'plan.json':raw,'source.json':dict(meta,db_sha256=digest,plan_sha256=plan_id),
+    return {**extra,'plan.json':raw,'source.json':dict(meta,db_sha256=digest,plan_sha256=plan_id),
             'audit.json':audit,'units.json':units,'claims.json':dict(decision=reason,claims=claims,available=summaries),
             'report.md':('\n\n'.join(report)+'\n').encode('utf8')}
 
