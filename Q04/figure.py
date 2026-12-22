@@ -1,7 +1,7 @@
 """Horizontal dot plot with collision lanes, direct labels and back-references."""
-import math, statistics as st
+import math
 from xml.etree import ElementTree as ET
-from source import dump,exact_unit,finite_display,standard_deviation
+from source import dump,exact_unit,finite_display
 from fractions import Fraction
 from unicodedata import east_asian_width
 
@@ -10,7 +10,7 @@ def width(s):
     return sum(1 if east_asian_width(c) in ('Na','H','N') else 2 for c in s)
 
 
-def chart(out,p,units):
+def chart(out,p,units,empty_reasons,profiles):
     group_names=p['groups']
     transform=p.get('scale','linear')
     if transform not in ('linear','log10'): raise ValueError('scale must be linear or log10')
@@ -23,11 +23,20 @@ def chart(out,p,units):
     groups=[]
     exact_summary=[]
     vals=[]
-    for g in group_names:
+    if group_names!=[d['group'] for d in profiles]:
+        raise ValueError('statistics groups do not match the plan')
+    for g,d in zip(group_names,profiles):
         us=[u for u in units if u['group']==g]
         xs=[exact_unit(u) for u in us]
-        mu=st.mean(xs)
-        sd=standard_deviation(xs) if len(xs)>1 else None
+        if d['n']!=len(xs):
+            raise ValueError('distribution sample count mismatch')
+        if not xs:
+            groups.append(dict(group=g,n=0,mean=None,mean_exact=None,sd=None,
+                               segment=None,status=empty_reasons[g]))
+            exact_summary.append((None,None))
+            continue
+        mu=Fraction(d['mean_exact'])
+        sd=Fraction(d['sd_ratio']) if d['sd_ratio'] is not None else None
         # On a log axis use the observed range, never clip a nonpositive SD endpoint.
         segment=(min(xs),max(xs)) if transform=='log10' else ((mu-sd,mu+sd) if sd is not None else None)
         groups.append(dict(group=g,n=len(xs),mean=finite_display(mu),mean_exact=str(mu),
@@ -79,12 +88,16 @@ def chart(out,p,units):
         label(22,y+19,g,17,font_weight='bold')
         label(22,y+41,'n = '+str(r['n']),14,'#406078')
         mu,segment=exact_summary[i]
-        x=xpos(mu)
+        if mu is None:
+            reason={'no_source_rows':'无源记录','all_rows_excluded':'原始记录均被排除'}[r['status']]
+            label(left,y+28,reason+'；无均值或区间。',15,'#406078',id=f'group-empty-{i}')
         if segment is not None:
             a,b=map(xpos,segment)
             line(a,base,b,base,'#993818',2.5,id='span-'+str(i))
             for j,xx in enumerate([a,b]): line(xx,base-5,xx,base+5,'#993818',2,id=f'cap-{i}-{j}')
-        add('polygon',points=f'{x-7},{base} {x},{base-7} {x+7},{base} {x},{base+7}',fill='#993818',id='mean-'+str(i))
+        if mu is not None:
+            x=xpos(mu)
+            add('polygon',points=f'{x-7},{base} {x},{base-7} {x+7},{base} {x},{base+7}',fill='#993818',id='mean-'+str(i))
         y=base+20
         line(22,y,right,y)
         y+=14
@@ -159,15 +172,18 @@ def chart(out,p,units):
     for i,(row,base) in enumerate(zip(groups,summary_baselines)):
         mid=f'mean-{i}'
         dots=doc.findall(f".//{ns}polygon[@id='{mid}']")
-        if len(dots)!=1: raise ArithmeticError('missing or duplicate '+mid)
-        vertices=[v.split(',') for v in dots[0].attrib['points'].split()]
-        if len(vertices)!=4 or any(len(v)!=2 for v in vertices):
-            raise ArithmeticError('invalid diamond '+mid)
         mu,segment=exact_summary[i]
-        x=xpos(mu)
-        for (gx,gy),(wx,wy) in zip(vertices,[(x-7,base),(x,base-7),(x+7,base),(x,base+7)]):
-            check_summary_coord(gx,wx,mid+' x')
-            check_summary_coord(gy,wy,mid+' y')
+        notices=doc.findall(f".//{ns}text[@id='group-empty-{i}']")
+        if len(dots)!=int(mu is not None) or len(notices)!=int(mu is None):
+            raise ArithmeticError('missing, duplicate or unexpected group glyph: '+mid)
+        if mu is not None:
+            vertices=[v.split(',') for v in dots[0].attrib['points'].split()]
+            if len(vertices)!=4 or any(len(v)!=2 for v in vertices):
+                raise ArithmeticError('invalid diamond '+mid)
+            x=xpos(mu)
+            for (gx,gy),(wx,wy) in zip(vertices,[(x-7,base),(x,base-7),(x+7,base),(x,base+7)]):
+                check_summary_coord(gx,wx,mid+' x')
+                check_summary_coord(gy,wy,mid+' y')
         expected_segments=[]
         if segment is not None:
             a,b=map(xpos,segment)
@@ -187,6 +203,8 @@ def chart(out,p,units):
                                tick_labels=labels,axis_offset_exact=str(offset),measure=measure))
     dump(out/'summary.json',groups)
     caption=f'{measure}。{transform} 轴。每个圆点表示一个组内样本，同横坐标点垂直错开。菱形为算术均值，线段为{definition}。不表示置信区间。'
+    if empty_reasons:
+        caption+='无有效样本的组只标 n = 0 及原因，不绘制统计量。'
     caption+=offset_text
     (out/'caption.txt').write_text(caption+'\n',encoding='utf8')
     return groups,caption
