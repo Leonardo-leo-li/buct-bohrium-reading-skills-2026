@@ -68,28 +68,70 @@ def num(v):
     return val
 
 def color_hex(paint):
-    v=(paint or "black").strip().lower()
+    v=("black" if paint is None else paint.strip().lower())
     named={"white":"ffffff","black":"000000","red":"ff0000","green":"008000","blue":"0000ff","gray":"808080","grey":"808080","navy":"000080","maroon":"800000","olive":"808000","purple":"800080","teal":"008080","yellow":"ffff00","silver":"c0c0c0","orange":"ffa500"}
     if v in named:return named[v]
+    if v=="initial":return "000000"
+    rgb=re.fullmatch(r"rgb\(([^()]*)\)",v)
+    if rgb:
+        parts=rgb[1].split(",") if "," in rgb[1] else rgb[1].split()
+        if len(parts)!=3 or len({p.strip().endswith("%") for p in parts})!=1:return None
+        channels=[]
+        for part in parts:
+            # Only exact, opaque, in-range 8-bit values. Do not round or clamp.
+            m=re.fullmatch(r"\+?([0-9]{1,6})(?:\.0+)?(%)?",part.strip())
+            if not m:return None
+            n=int(m[1])
+            if m[2]:
+                if n>100 or (n*255)%100:return None
+                n=n*255//100
+            if n>255:return None
+            channels.append(n)
+        return bytes(channels).hex()
     if re.fullmatch(r"#[0-9a-f]{3}",v):return "".join(c+c for c in v[1:])
     return v[1:] if re.fullmatch(r"#[0-9a-f]{6}",v) else None
 
+
+def plate_length(value,axis,origin):
+    # A CSS px within SVG is a user unit. Keep percentages to plain viewBox axes.
+    m=re.fullmatch(r"([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[+-]?[0-9]+)?)(px|%)?",
+                   value.strip().lower())
+    require(m,"Unresolved background geometry: render and inspect separately")
+    n=num(m[1])
+    if m[2]=="%":
+        require(origin==0,"Offset percentage background: render and inspect separately")
+        n=axis*(n/100)
+    require(math.isfinite(n),"Invalid background length: render and inspect separately")
+    return n
 
 def flat_background(root,vx,vy,vw,vh):
     ignore={"{%s}%s"%(NS,t) for t in ("title","desc","defs")}
     children=[e for e in root if e.tag not in ignore]
     if not children or children[0].tag != "{%s}rect"%NS:return None
     bg=children[0]
-    if any(k in bg.attrib for k in ("transform","display","visibility","mask","clip-path","filter","rx","ry","stroke")):return None
+    if any(k in bg.attrib for k in ("transform","mask","clip-path","filter")):return None
+    if bg.get("display","inline").strip().lower() not in {"inline","block"}:return None
+    if bg.get("visibility","visible").strip().lower()!="visible":return None
+    # A same-color outline and zero corner radii still describe a solid plate.
+    if any(not re.fullmatch(r"[+-]?(?:0+(?:\.0*)?|\.0+)(?:e[+-]?[0-9]+)?(?:%|px|pt|pc|mm|cm|in|q|em|ex|rem)?",
+                            bg.get(k,"0").strip().lower()) for k in ("rx","ry")):return None
     if not all(re.fullmatch(r"1(?:[.]0+)?|100(?:[.]0+)?%",bg.get(a,"1").strip()) for a in ("opacity","fill-opacity")):return None
-    if "fill" not in bg.attrib:return None
     # Restrict inference to a rectangular plate followed by plain text/grouping only.
     if any(e.tag.split("}")[-1] not in {"g","text","tspan","title","desc"} for p in children[1:] for e in p.iter()):return None
-    try:
-        x,y,w,h=map(num,(bg.get("x","0"),bg.get("y","0"),bg.get("width"),bg.get("height")))
-    except (ValueError,TypeError):return None
+    x,y,w,h=[plate_length(bg.get(k,default),axis,origin)
+             for k,default,axis,origin in (("x","0",vw,vx),("y","0",vh,vy),
+                                           ("width","",vw,vx),("height","",vh,vy))]
     if x<=vx and y<=vy and w>0 and h>0 and x+w>=vx+vw and y+h>=vy+vh:
-        return color_hex(bg.get("fill"))
+        # Fill is inherited. An unstyled SVG canvas is transparent, but an unstyled rect is black.
+        paint=bg.get("fill","inherit").strip().lower()
+        if paint in {"inherit","unset"}:paint=root.get("fill","black").strip().lower()
+        if paint in {"inherit","unset"}:paint="black"
+        if paint=="none":return None
+        flat=color_hex(paint)
+        require(flat is not None,"Unresolved full background paint: render and inspect separately")
+        stroke=bg.get("stroke","none").strip().lower()
+        if stroke!="none" and color_hex(stroke)!=flat:return None
+        return flat
     return None
 
 
@@ -106,7 +148,11 @@ def build(path):
     require(vw > 0 and vh > 0, "viewBox")
     flat=flat_background(root,vx,vy,vw,vh)
     parents = {child:e for e in root.iter() for child in e}
-    protected = set(cfg.get("protected_ids", []))
+    protected_list = cfg.get("protected_ids", [])
+    require(isinstance(protected_list, list) and
+            all(isinstance(k, str) and k.strip() for k in protected_list),
+            "protected_ids must be a list of nonempty SVG IDs")
+    protected = set(protected_list)
     require(protected.issubset(ids), "Missing protected object")
     log, seen, boxes, centers = [], set(), [], {}
     for item in cfg["targets"]:
@@ -120,7 +166,8 @@ def build(path):
         while True:
             require(e.get("id") not in protected, "Protected object: " + key)
             if "fill" in e.attrib and effective_fill is None:
-                effective_fill=e.get("fill").strip().lower()
+                value=e.get("fill").strip().lower()
+                if value not in {"inherit","unset"}:effective_fill=value
             require(re.fullmatch(r"1(?:[.]0+)?|100(?:[.]0+)?%", e.get("fill-opacity","1").strip()),
                     "Cannot prove visible label: non-opaque fill")
             require(not any(k in e.attrib for k in ("transform","rotate","dx","dy","textLength","clip-path","writing-mode","dominant-baseline","visibility","display","opacity","letter-spacing","word-spacing","direction")), "Inspect transformed or special layout separately")
@@ -130,15 +177,16 @@ def build(path):
             e = parents[e]
             require(e is root or e.tag == "{%s}g"%NS, "Nonvisible or nested container")
         # Deliberately reject unverified paint, e.g. transparent/currentColor/alpha colors.
-        require(effective_fill is None or re.fullmatch(
-            r"#[0-9a-f]{3}(?:[0-9a-f]{3})?|black|white|red|green|blue|gray|grey|navy|maroon|olive|purple|teal|yellow|silver|orange",
-            effective_fill), "Cannot prove visible label: unsupported or absent fill")
-        require(flat is None or color_hex(effective_fill)!=flat,
+        foreground=color_hex(effective_fill)
+        require(foreground is not None,"Cannot prove visible label: render and inspect unsupported fill")
+        require(flat is None or foreground!=flat,
                 "Label fill equals a known opaque flat background: "+key)
         final = item["approved"][version]
         value, family = final["text"], final["font"]
         require(final["source"].strip() and value.strip() and family.strip() and not any(ord(c)<32 for c in value+family), "Unapproved label or font")
-        require(value.strip()==value and "  " not in value, "Whitespace would collapse")
+        require(value.strip()==value and "  " not in value and
+                all(not unicodedata.category(c).startswith("C") and unicodedata.category(c) not in {"Zl","Zp"}
+                    for c in value), "Whitespace, controls or line separators need manual review")
         x,y,size = map(num,[el.get("x"),el.get("y"),el.get("font-size")])
         left, top, right, bottom = map(num,item["safe_box"])
         require(size>0 and vx <= left < right <= vx+vw and vy <= top < bottom <= vy+vh, "Bad safe box")
@@ -159,7 +207,10 @@ def build(path):
     pairs=[]
     for pair in cfg.get("pairs",[]):
         # User-specified common panel and distance, in SVG viewBox units.
-        p,q=pair["ids"]
+        pair_ids = pair["ids"]
+        require(isinstance(pair_ids,list) and len(pair_ids)==2 and
+                all(isinstance(k,str) for k in pair_ids), "Expected two bilingual IDs in a list")
+        p,q=pair_ids
         require(p!=q and p in centers and q in centers,"Missing bilingual counterpart")
         l,t,r,b=map(num,pair["panel"])
         require(vx<=l<r<=vx+vw and vy<=t<b<=vy+vh,"Invalid panel")
@@ -185,7 +236,8 @@ def build(path):
     require(same(original,checked), "Non-target content changed")
     return {"corrected.svg":raw_out, "audit.json":js(dict(version=version, labels=log, pairs=pairs, protected_ids=sorted(protected),
             source_sha256=fingerprint(raw), svg_sha256=fingerprint(raw_out),
-            scope="exact XML text and attributes; estimates only. Verify glyphs, masks and model use separately."))}
+            flat_background_hex=flat,
+            scope="Exact XML and estimated bounds only; null background means unverified. Render to check contrast, glyphs, masks, overlap and model output."))}
 
 def main():
     p = argparse.ArgumentParser()
