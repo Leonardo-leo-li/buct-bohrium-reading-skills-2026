@@ -130,7 +130,10 @@ def classify_independent(rows,p):
     for batch in clusters.values():
         if len(batch)==1:continue
         leader=batch[0]['start']
-        can_group=all(val['route']=='keep' for val in batch) and len({signature(val) for val in batch})==1
+        fingerprints={signature(val) for val in batch if val['route']=='keep'}
+        failed=sum(val['route']!='keep' for val in batch)
+        conflict=len(fingerprints)>1
+        can_group=not failed and len(fingerprints)==1
         for x in batch:
             x['group_first'],x['group_size']=leader,len(batch)
             if can_group and p.get('merge_equal',False):
@@ -139,7 +142,9 @@ def classify_independent(rows,p):
                     x['reasons'].append('equivalent_after_rules')
             else:
                 x['route']='quarantine'
-                x['reasons'].append('merge_not_authorized' if can_group else 'key_conflict')
+                x['reasons'].extend(label for condition,label in (
+                    (can_group,'merge_not_authorized'),(conflict,'key_conflict'),
+                    (failed,'group_has_ineligible_member')) if condition)
 
 def unique(pairs):
     d={}
@@ -169,11 +174,13 @@ def tabulate(rows,cols,p):
         markers=Counter(x.get('marker') for x in batch)
         groups=Counter(tuple(x['key']) for x in batch if all(t.strip() for t in x['key']))
         conflicts={tuple(x['key']) for x in batch if 'key_conflict' in x['reasons']}
+        ineligible={tuple(x['key']) for x in batch if 'group_has_ineligible_member' in x['reasons']}
         tally[k]=dict(input_rows=len(batch), missing_codes=markers['missing'],
             invalid_codes=markers['invalid'],censored_codes=markers['censored'],
             quality_rejected=sum(any(code.startswith(('metric_qc:','disallowed:')) for code in x['reasons']) for x in batch),
             range_violations=sum('out_of_bounds' in x['reasons'] for x in batch),
             duplicate_groups=sum(size>1 for size in groups.values()),conflict_groups=len(conflicts),
+            ineligible_member_groups=len(ineligible),
             scaled_rows=sum(x['factor']!='1' and any(act in ('scale_observation','scale_limit')
                            for act in x['actions'][p['value']]) for x in batch))
     return fields,tally
