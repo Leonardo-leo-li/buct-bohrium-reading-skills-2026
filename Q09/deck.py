@@ -18,7 +18,7 @@ def run(fn):
     if hasattr(sys.stdout,"reconfigure"):sys.stdout.reconfigure(encoding="utf-8")
     try:
         result=fn(*sys.argv[1:])
-        print(json.dumps({"ok":True,"audit":result,"render_checked":False},ensure_ascii=False,indent=2))
+        print(json.dumps({"ok":True,"audit":result,"render_checked":False,"layout_status":"NOT_CHECKED","next":"visual.py fresh or equivalent native render review"},ensure_ascii=False,indent=2))
     except Exception as e:
         print(json.dumps({"ok":False,"reason":str(e),"type":type(e).__name__},ensure_ascii=False))
         raise SystemExit(1)
